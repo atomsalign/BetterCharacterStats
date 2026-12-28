@@ -1,0 +1,120 @@
+-- The game functions that differ between the clients, 1.12.1 version.
+-- compat_classic.lua has the same functions for 1.14.2.
+
+BCS = BCS or {}
+local C = {}
+BCS.Client = C
+
+C.MAX_BUFFS = 32
+C.MAX_DEBUFFS = 16
+
+-- fill the hidden tooltip ----------------------------------------------------------
+
+function C.ReadItem(tooltip, slot, link)
+	local _, _, item = string.find(link, "(item:%d+:%d+:%d+:%d+)")
+	if not item then return end
+	tooltip:SetHyperlink(item)
+	return true
+end
+
+function C.ReadTemporaryEnchant(tooltip)
+	return tooltip:SetInventoryItem("player", 16)
+end
+
+function C.ReadTalent(tooltip, tab, talent)
+	tooltip:SetTalent(tab, talent)
+end
+
+-- index starts at 1. Returns false when there is no such buff
+function C.ReadBuff(tooltip, index)
+	local buff = GetPlayerBuff(index - 1, "HELPFUL")
+	if not buff or buff < 0 then return false end
+	tooltip:SetPlayerBuff(buff)
+	return true, GetPlayerBuffTexture(buff), GetPlayerBuffApplications(buff)
+end
+
+function C.ReadDebuff(tooltip, index)
+	local buff = GetPlayerBuff(index - 1, "HARMFUL")
+	if not buff or buff < 0 then return false end
+	tooltip:SetPlayerBuff(buff)
+	return true
+end
+
+-- the character ----------------------------------------------------------------------
+
+function C.HasOffhandWeapon()
+	return OffhandHasWeapon() and true or false
+end
+
+function C.ItemSubType(slot)
+	local _, _, id = string.find(GetInventoryItemLink("player", slot) or "", "item:(%d+)")
+	if not id then return end
+	local _, _, _, _, _, subType = GetItemInfo(id)
+	return subType
+end
+
+function C.Defense()
+	return UnitDefense("player")
+end
+
+function C.KnowsSpell(name)
+	local index = 1
+	while true do
+		local spell = GetSpellName(index, BOOKTYPE_SPELL)
+		if not spell then return false end
+		if spell == name then return true end
+		index = index + 1
+	end
+end
+
+-- Only the tooltip of the Attack spell shows melee crit. Search it once, then
+-- remember where it is.
+local attackIndex, attackName
+function C.MeleeCrit(GetLines)
+	local function Read(index)
+		for _, text in ipairs(GetLines("SetSpell", index, BOOKTYPE_SPELL)) do
+			local _, _, value = string.find(text, BCS.Patterns.MELEE_CRIT)
+			if value then return tonumber(value) end
+		end
+	end
+	if attackIndex and GetSpellName(attackIndex, BOOKTYPE_SPELL) == attackName then
+		local crit = Read(attackIndex)
+		if crit then return crit end
+	end
+	attackIndex = nil
+	local index = 1
+	while true do
+		local name = GetSpellName(index, BOOKTYPE_SPELL)
+		if not name then return 0 end
+		local crit = Read(index)
+		if crit then
+			attackIndex, attackName = index, name
+			return crit
+		end
+		index = index + 1
+	end
+end
+
+-- 1.12.1 does not know which buff belongs to an item
+function C.ItemBuff() end
+
+-- 1.12.1 can not tell, the addon calculates it
+function C.RangedCrit() end
+
+-- the window -----------------------------------------------------------------------
+
+function C.StatName(index)
+	return getglobal("SPELL_STAT" .. (index - 1) .. "_NAME")
+end
+
+local STATS = { "STRENGTH", "AGILITY", "STAMINA", "INTELLECT", "SPIRIT" }
+function C.ShowStatTooltip(index)
+	PaperDollStatTooltip("player", STATS[index])
+end
+
+function C.StopDefaultStats()
+	for _, name in ipairs({ "UNIT_DAMAGE", "PLAYER_DAMAGE_DONE_MODS", "UNIT_ATTACK_SPEED", "UNIT_RANGEDDAMAGE",
+		"UNIT_ATTACK", "UNIT_STATS", "UNIT_ATTACK_POWER", "UNIT_RANGED_ATTACK_POWER" }) do
+		PaperDollFrame:UnregisterEvent(name)
+	end
+end

@@ -1,1845 +1,737 @@
+if BetterCharacterStats_Classic then setfenv(1, BetterCharacterStats_Classic) end   -- 1.14.2, see Classic.lua
+
+-- Reads gear, talents and auras from their texts and calculates the stats.
+-- The texts themselves are in Patterns.lua.
+
 local _G = _G or getfenv(0)
 
 BCS = BCS or {}
 
-local BCS_Tooltip = BetterCharacterStatsTooltip or CreateFrame("GameTooltip", "BetterCharacterStatsTooltip", nil, "GameTooltipTemplate")
-local BCS_Prefix = "BetterCharacterStatsTooltip"
-BCS_Tooltip:SetOwner(WorldFrame, "ANCHOR_NONE")
-
-local L = BCS["L"]
-local setPattern = L.SET_PATTERN
-local strfind = strfind
-local tonumber = tonumber
+local L = BCS.L
+local P = BCS.Patterns
+local Client = BCS.Client
+local strfind, tonumber, type, pairs, getn = string.find, tonumber, type, pairs, table.getn
+local floor = math.floor
 local _, playerClass = UnitClass("player")
 
-local function twipe(table)
-	if type(table) ~= "table" then
-		return nil
+-- hidden tooltip ---------------------------------------------------------------------
+
+local TOOLTIP = "BetterCharacterStatsTooltip"
+local tooltip = _G[TOOLTIP] or CreateFrame("GameTooltip", TOOLTIP, nil, "GameTooltipTemplate")
+
+-- Setting the owner again clears the old text. Without an owner the tooltip stays empty.
+local function ResetTooltip()
+	tooltip:SetOwner(WorldFrame, "ANCHOR_NONE")
+end
+
+-- a line can exist without text
+local function GetLine(line)
+	local fontString = _G[TOOLTIP .. "TextLeft" .. line]
+	return fontString and fontString:GetText()
+end
+
+local function GetLines(method, a, b)
+	ResetTooltip()
+	tooltip[method](tooltip, a, b)
+	local lines = {}
+	for line = 1, tooltip:NumLines() do
+		local text = GetLine(line)
+		if text then table.insert(lines, text) end
 	end
-	for k in pairs(table) do
-		table[k] = nil
+	return lines
+end
+
+-- rules ------------------------------------------------------------------------------
+
+local zero = { __index = function() return 0 end }
+BCS.SCHOOLS = { "arcane", "fire", "frost", "holy", "nature", "shadow" }
+
+local function NewStats() return setmetatable({}, zero) end
+
+local function Clear(t)
+	for key in pairs(t) do t[key] = nil end
+end
+
+local function Add(stats, name, value)
+	if type(name) == "table" then
+		for i = 1, getn(name) do stats[name[i]] = (stats[name[i]] or 0) + value end
+	else
+		stats[name] = (stats[name] or 0) + value
 	end
 end
 
-local BCScache = {
-	["gear"] = {},
-	["talents"] = {},
-	["auras"] = {},
-	["skills"] = {}
-}
+-- add everything the rules find in this text. Returns true if they found something
+local function Match(rules, text, stats)
+	local found = false
+	for i = 1, getn(rules) do
+		local rule = rules[i]
+		local start, _, first, second = strfind(text, rule[1])
+		if start and not (rule.unless and strfind(text, rule.unless)) then
+			found = true
+			if rule.fixed then
+				for name, value in pairs(rule.fixed) do Add(stats, name, value) end
+			else
+				first = tonumber(first)
+				if first then Add(stats, rule[2], first * (rule.mult or 1)) end
+				second = rule[3] and tonumber(second)
+				if second then Add(stats, rule[3], second) end
+			end
+		end
+	end
+	return found
+end
+BCS.Match = Match
 
-local defaultToZero = { __index = function(t, k) return 0 end }
+local function Sum(stats, more, count)
+	for name, value in pairs(more) do stats[name] = stats[name] + value * (count or 1) end
+end
 
-setmetatable(BCScache["auras"], defaultToZero)
-setmetatable(BCScache["gear"], defaultToZero)
-setmetatable(BCScache["talents"], defaultToZero)
-setmetatable(BCScache["skills"], defaultToZero)
+local gear, talents, auras, game = NewStats(), NewStats(), NewStats(), NewStats()
+BCS.Gear, BCS.Talents, BCS.Auras = gear, talents, auras
 
-local SetBonus = {
-	hit = {},
-	spellHit = {},
-	rangedCrit = {},
-	spellCrit = {},
-	spellCritClass = {},
-	spellPower = {},
-	healingPower = {},
-	mp5 = {},
-	haste = {},
-	armor_pen = {},
-	spell_pen = {},
-}
+-- Where every point comes from, for the tooltips and the report
+local sources = { gear = {}, talents = {}, auras = {}, game = {} }
+local useTexts = {}   -- name of the buff -> "Use:" text of the item, 1.14.2 only
 
--- Talent cache variables (class-specific)
-local TalentCache = {}
-setmetatable(TalentCache, defaultToZero)
-local impInnerFire = nil
-local spiritualGuidance = nil
-local ironClad = nil
-local toughness = nil
-local waterShield = nil
-local vengefulStrikes = nil
-local masterOfArms = nil
-local surefooted = nil
-local enhancingTotems = nil
+local function AddSource(kind, name, stats)
+	if next(stats) then table.insert(sources[kind], { name = name, stats = stats }) end
+end
 
--- Item-level cache: stores parsed stats by full item link to avoid re-parsing unchanged items
-local ItemCache = {}
--- Track currently equipped item links by slot
-local EquippedItems = {}
+-- fn(name, value, kind), kind is "gear", "talents", "auras" or "game"
+function BCS:ForEachSource(names, fn)
+	for _, kind in ipairs({ "gear", "talents", "auras", "game" }) do
+		for _, source in ipairs(sources[kind]) do
+			local value = 0
+			for i = 1, getn(names) do value = value + (source.stats[names[i]] or 0) end
+			if value ~= 0 then fn(source.name, value, kind) end
+		end
+	end
+end
 
--- Unified gear scanning: parses all equipment ONCE and extracts ALL stats
-local function ScanAllGear()
-	-- Reset all gear cache values
-	for k in pairs(BCScache["gear"]) do BCScache["gear"][k] = 0 end
+-- gear ---------------------------------------------------------------------------------
 
-	-- Reset set bonuses
-	twipe(SetBonus.hit)
-	twipe(SetBonus.spellHit)
-	twipe(SetBonus.rangedCrit)
-	twipe(SetBonus.spellCrit)
-	twipe(SetBonus.spellCritClass)
-	twipe(SetBonus.spellPower)
-	twipe(SetBonus.healingPower)
-	twipe(SetBonus.mp5)
-	twipe(SetBonus.haste)
-	twipe(SetBonus.armor_pen)
-	twipe(SetBonus.spell_pen)
-
-	-- Scan all equipment slots ONCE
+-- Read every item again at each scan. Do not remember items: a client can show
+-- an item before it has all of its texts, and then the missing part stays missing.
+local function ScanGear()
+	Clear(gear)
+	sources.gear = {}
+	for buff in pairs(useTexts) do useTexts[buff] = nil end
+	local counted = {}
 	for slot = 1, 19 do
-		local itemLink = GetInventoryItemLink("player", slot)
-		if itemLink then
-			-- Check cache using full item link (avoids strfind on cache hit)
-			local cached = ItemCache[itemLink]
-			-- if not cached then
-				-- Extract item link for SetHyperlink only when not cached
-				local _, _, eqItemLink = strfind(itemLink, "(item:%d+:%d+:%d+:%d+)")
-				if eqItemLink then
-					-- Parse the item and cache it
-					cached = {}
-					BCS_Tooltip:ClearLines()
-					BCS_Tooltip:SetHyperlink(eqItemLink)
-
-					for line = 1, BCS_Tooltip:NumLines() do
-						local text = _G[BCS_Prefix .. "TextLeft" .. line]:GetText()
-						if text then
-							local _, _, value
-
-							-- ===== HIT =====
-							_, _, value = strfind(text, L["Equip: Improves your chance to hit by (%d)%%."])
-							if value then cached.hit = (cached.hit or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["/Hit %+(%d+)"])
-							if value then cached.hit = (cached.hit or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["^Equip: Improves your chance to hit with spells and attacks by (%d+)%%"])
-							if value then
-								cached.hit = (cached.hit or 0) + tonumber(value)
-								cached.spell_hit = (cached.spell_hit or 0) + tonumber(value)
-							end
-
-							-- ===== SPELL HIT =====
-							_, _, value = strfind(text, L["Equip: Improves your chance to hit with spells by (%d)%%."])
-							if value then cached.spell_hit = (cached.spell_hit or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["/Spell Hit %+(%d+)"])
-							if value then cached.spell_hit = (cached.spell_hit or 0) + tonumber(value) end
-
-							-- Scythe of Elune (hit + crit)
-							_, _, value = strfind(text, L["Improves your chance to hit and get a critical strike with spells by (%d+)%%"])
-							if value then
-								cached.spell_hit = (cached.spell_hit or 0) + tonumber(value)
-								cached.spell_crit = (cached.spell_crit or 0) + tonumber(value)
-							end
-
-							-- ===== RANGED HIT (slot 18 only) =====
-							if slot == 18 then
-								_, _, value = strfind(text, L["+(%d)%% Ranged Hit"])
-								if value then cached.ranged_hit = (cached.ranged_hit or 0) + tonumber(value) end
-							end
-
-							-- ===== RANGED CRIT =====
-							_, _, value = strfind(text, L["Equip: Improves your chance to get a critical strike by (%d)%%."])
-							if value then cached.ranged_crit = (cached.ranged_crit or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["Equip: Improves your chance to get a critical strike with missile weapons by (%d)%%."])
-							if value then cached.ranged_crit = (cached.ranged_crit or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["%+(%d+)%% Critical Strike"])
-							if value then cached.ranged_crit = (cached.ranged_crit or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["+(%d)%% Ranged Crit"])
-							if value then cached.ranged_crit = (cached.ranged_crit or 0) + tonumber(value) end
-
-							-- ===== SPELL CRIT =====
-							_, _, value = strfind(text, L["Equip: Improves your chance to get a critical strike with spells by (%d)%%."])
-							if value then cached.spell_crit = (cached.spell_crit or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["(%d)%% Spell Critical Strike"])
-							if value then cached.spell_crit = (cached.spell_crit or 0) + tonumber(value) end
-
-							-- ===== SPELL POWER (damage and healing) =====
-							_, _, value = strfind(text, L["Equip: Increases damage and healing done by magical spells and effects by up to (%d+)%."])
-							if value then cached.damage_and_healing = (cached.damage_and_healing or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["Spell Damage %+(%d+)"])
-							if value then cached.damage_and_healing = (cached.damage_and_healing or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["^%+(%d+) Spell Damage and Healing"])
-							if value then cached.damage_and_healing = (cached.damage_and_healing or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["^%+(%d+) Damage and Healing Spells"])
-							if value then cached.damage_and_healing = (cached.damage_and_healing or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["^%+(%d+) Spell Power"])
-							if value then cached.damage_and_healing = (cached.damage_and_healing or 0) + tonumber(value) end
-
-							-- Atiesh (druid/priest) - damage only portion
-							_, _, value = strfind(text, L["Equip: Increases your spell damage by up to (%d+) and your healing by up to %d+."])
-							if value then cached.only_damage = (cached.only_damage or 0) + tonumber(value) end
-
-							-- Scythe of Elune damage only
-							_, _, value = strfind(text, L["Increases damage done by magical spells and effects by up to (%d+)"])
-							if value then cached.only_damage = (cached.only_damage or 0) + tonumber(value) end
-
-							-- ===== SCHOOL SPECIFIC SPELL POWER =====
-							_, _, value = strfind(text, L["Equip: Increases damage done by Arcane spells and effects by up to (%d+)."])
-							if value then cached.arcane = (cached.arcane or 0) + tonumber(value) end
-							_, _, value = strfind(text, L["^%+(%d+) Arcane Spell Damage"])
-							if value then cached.arcane = (cached.arcane or 0) + tonumber(value) end
-							_, _, value = strfind(text, L["Arcane Damage %+(%d+)"])
-							if value then cached.arcane = (cached.arcane or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["Equip: Increases damage done by Fire spells and effects by up to (%d+)."])
-							if value then cached.fire = (cached.fire or 0) + tonumber(value) end
-							_, _, value = strfind(text, L["Fire Damage %+(%d+)"])
-							if value then cached.fire = (cached.fire or 0) + tonumber(value) end
-							_, _, value = strfind(text, L["^%+(%d+) Fire Spell Damage"])
-							if value then cached.fire = (cached.fire or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["Equip: Increases damage done by Frost spells and effects by up to (%d+)."])
-							if value then cached.frost = (cached.frost or 0) + tonumber(value) end
-							_, _, value = strfind(text, L["Frost Damage %+(%d+)"])
-							if value then cached.frost = (cached.frost or 0) + tonumber(value) end
-							_, _, value = strfind(text, L["^%+(%d+) Frost Spell Damage"])
-							if value then cached.frost = (cached.frost or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["Equip: Increases damage done by Holy spells and effects by up to (%d+)."])
-							if value then cached.holy = (cached.holy or 0) + tonumber(value) end
-							_, _, value = strfind(text, L["^%+(%d+) Holy Spell Damage"])
-							if value then cached.holy = (cached.holy or 0) + tonumber(value) end
-							_, _, value = strfind(text, L["Holy Damage %+(%d+)"])
-							if value then cached.holy = (cached.holy or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["Equip: Increases damage done by Nature spells and effects by up to (%d+)."])
-							if value then cached.nature = (cached.nature or 0) + tonumber(value) end
-							_, _, value = strfind(text, L["^%+(%d+) Nature Spell Damage"])
-							if value then cached.nature = (cached.nature or 0) + tonumber(value) end
-							_, _, value = strfind(text, L["Nature Damage %+(%d+)"])
-							if value then cached.nature = (cached.nature or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["Equip: Increases damage done by Shadow spells and effects by up to (%d+)."])
-							if value then cached.shadow = (cached.shadow or 0) + tonumber(value) end
-							_, _, value = strfind(text, L["Shadow Damage %+(%d+)"])
-							if value then cached.shadow = (cached.shadow or 0) + tonumber(value) end
-							_, _, value = strfind(text, L["^%+(%d+) Shadow Spell Damage"])
-							if value then cached.shadow = (cached.shadow or 0) + tonumber(value) end
-
-							-- ===== HEALING =====
-							_, _, value = strfind(text, L["Equip: Increases healing done by spells and effects by up to (%d+)."])
-							if value then cached.healing = (cached.healing or 0) + tonumber(value) end
-
-							-- Atiesh healing portion
-							_, _, value = strfind(text, L["Equip: Increases your spell damage by up to %d+ and your healing by up to (%d+)."])
-							if value then cached.healing = (cached.healing or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["Healing Spells %+(%d+)"])
-							if value then cached.healing = (cached.healing or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["^%+(%d+) Healing Spells"])
-							if value then cached.healing = (cached.healing or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["Healing %+(%d+)"])
-							if value then cached.healing = (cached.healing or 0) + tonumber(value) end
-
-							-- ===== MP5 =====
-							_, _, value = strfind(text, L["^Mana Regen %+(%d+)"])
-							if value then cached.mp5 = (cached.mp5 or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["Equip: Restores (%d+) mana per 5 sec."])
-							if value and not strfind(text, L["to all party members"]) then
-								cached.mp5 = (cached.mp5 or 0) + tonumber(value)
-							end
-
-							_, _, value = strfind(text, L["^Healing %+%d+ and (%d+) mana per 5 sec."])
-							if value then cached.mp5 = (cached.mp5 or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["^%+(%d+) mana every 5 sec."])
-							if value then cached.mp5 = (cached.mp5 or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["^Equip: Allows (%d+)%% of your Mana regeneration to continue while casting."])
-							if value then cached.casting = (cached.casting or 0) + tonumber(value) end
-
-							-- ===== HASTE =====
-							_, _, value = strfind(text, L["^Equip: Increases your attack and casting speed by (%d+)%%"])
-							if value then cached.haste = (cached.haste or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["^Equip: Increases your casting speed by (%d+)%%"])
-							if value then cached.spell_haste = (cached.spell_haste or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["^%+(%d+)%% Haste"])
-							if value then cached.haste = (cached.haste or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["^Attack Speed %+(%d+)%%"])
-							if value then cached.haste = (cached.haste or 0) + tonumber(value) end
-
-							-- ===== ARMOR PEN =====
-							_, _, value = strfind(text, L["^Equip: Your attacks ignore (%d+) of the target's armor"])
-							if value then cached.armor_pen = (cached.armor_pen or 0) + tonumber(value) end
-
-							-- ===== SPELL PEN =====
-							_, _, value = strfind(text, L["^Equip: Decreases the magical resistances of your spell targets by (%d+)"])
-							if value then cached.spell_pen = (cached.spell_pen or 0) + tonumber(value) end
-
-							_, _, value = strfind(text, L["^%+(%d+) Spell Penetration"])
-							if value then cached.spell_pen = (cached.spell_pen or 0) + tonumber(value) end
-
-							-- ===== SET BONUSES =====
-							_, _, value = strfind(text, setPattern)
-							if value then
-								cached.setName = value
-							end
-
-							-- Set bonus: hit
-							_, _, value = strfind(text, L["^Set: Improves your chance to hit by (%d)%%."])
-							if value and cached.setName then
-								cached.set_hit = tonumber(value)
-								cached.set_hit_name = cached.setName
-							end
-
-							-- Set bonus: spell hit
-							_, _, value = strfind(text, L["^Set: Improves your chance to hit with spells by (%d)%%."])
-							if value and cached.setName then
-								cached.set_spell_hit = tonumber(value)
-								cached.set_spell_hit_name = cached.setName
-							end
-
-							-- Set bonus: ranged crit
-							_, _, value = strfind(text, L["^Set: Improves your chance to get a critical strike by (%d)%%."])
-							if value and cached.setName then
-								cached.set_ranged_crit = tonumber(value)
-								cached.set_ranged_crit_name = cached.setName
-							end
-
-							-- Set bonus: spell crit
-							_, _, value = strfind(text, L["^Set: Improves your chance to get a critical strike with spells by (%d)%%."])
-							if value and cached.setName then
-								cached.set_spell_crit = tonumber(value)
-								cached.set_spell_crit_name = cached.setName
-							end
-
-							-- Set bonus: spell power
-							_, _, value = strfind(text, L["^Set: Increases damage and healing done by magical spells and effects by up to (%d+)%."])
-							if value and cached.setName then
-								cached.set_spell_power = tonumber(value)
-								cached.set_spell_power_name = cached.setName
-							end
-
-							-- Set bonus: healing
-							_, _, value = strfind(text, L["^Set: Increases healing done by spells and effects by up to (%d+)%."])
-							if value and cached.setName then
-								cached.set_healing = tonumber(value)
-								cached.set_healing_name = cached.setName
-							end
-
-							-- Set bonus: mp5
-							_, _, value = strfind(text, L["^Set: Allows (%d+)%% of your Mana regeneration to continue while casting."])
-							if value and cached.setName then
-								cached.set_casting = tonumber(value)
-								cached.set_casting_name = cached.setName
-							end
-
-							_, _, value = strfind(text, L["^Set: Restores (%d+) mana per 5 sec."])
-							if value and cached.setName then
-								cached.set_mp5 = tonumber(value)
-								cached.set_mp5_name = cached.setName
-							end
-
-							-- Set bonus: haste
-							_, _, value = strfind(text, L["^Set: Increases your attack and casting speed by (%d+)%%"])
-							if value and cached.setName then
-								cached.set_haste = tonumber(value)
-								cached.set_haste_name = cached.setName
-							end
-
-							-- Set bonus: armor pen
-							_, _, value = strfind(text, L["^Set: Your attacks ignore (%d+) of the target's armor"])
-							if value and cached.setName then
-								cached.set_armor_pen = tonumber(value)
-								cached.set_armor_pen_name = cached.setName
-							end
-
-							-- Set bonus: spell pen
-							_, _, value = strfind(text, L["^Set: Decreases the magical resistances of your spell targets by (%d+)"])
-							if value and cached.setName then
-								cached.set_spell_pen = tonumber(value)
-								cached.set_spell_pen_name = cached.setName
-							end
-
-							-- Priest set bonuses
-							if playerClass == "PRIEST" then
-								_, _, value = strfind(text, L["^Set: Improves your chance to get a critical strike with Holy spells by (%d)%%."])
-								if value and cached.setName then
-									cached.set_priest_holy = tonumber(value)
-									cached.set_priest_holy_name = cached.setName
-								end
-
-								_, _, value = strfind(text, L["^Set: Increases your chance of a critical hit with Prayer of Healing by (%d+)%%."])
-								if value and cached.setName then
-									cached.set_priest_prayer = tonumber(value)
-									cached.set_priest_prayer_name = cached.setName
-								end
-							end
+		local link = GetInventoryItemLink("player", slot)
+		if link then
+			ResetTooltip()
+			Client.ReadItem(tooltip, slot, link)
+			local name = GetLine(1) or "?"
+			local stats, set = {}, nil
+			for line = 1, tooltip:NumLines() do
+				local text = GetLine(line)
+				if text then
+					local _, _, setName = strfind(text, P.SET_NAME)
+					if setName then
+						set = setName
+					elseif strfind(text, P.SET_ACTIVE) then
+						-- every item of the set shows the bonus, count it once
+						local key = (set or "") .. text
+						if not counted[key] then
+							counted[key] = true
+							local bonus = {}
+							Match(P.SETS, text, bonus)
+							Sum(gear, bonus)
+							AddSource("gear", set or "Set", bonus)
 						end
-					end
-					ItemCache[itemLink] = cached
-				end
-			-- end
-
-			if cached then
-				-- Add cached values to totals
-				BCScache["gear"].hit = BCScache["gear"].hit + (cached.hit or 0)
-				BCScache["gear"].spell_hit = BCScache["gear"].spell_hit + (cached.spell_hit or 0)
-				BCScache["gear"].ranged_hit = BCScache["gear"].ranged_hit + (cached.ranged_hit or 0)
-				BCScache["gear"].ranged_crit = BCScache["gear"].ranged_crit + (cached.ranged_crit or 0)
-				BCScache["gear"].spell_crit = BCScache["gear"].spell_crit + (cached.spell_crit or 0)
-				BCScache["gear"].damage_and_healing = BCScache["gear"].damage_and_healing + (cached.damage_and_healing or 0)
-				BCScache["gear"].only_damage = BCScache["gear"].only_damage + (cached.only_damage or 0)
-				BCScache["gear"].arcane = BCScache["gear"].arcane + (cached.arcane or 0)
-				BCScache["gear"].fire = BCScache["gear"].fire + (cached.fire or 0)
-				BCScache["gear"].frost = BCScache["gear"].frost + (cached.frost or 0)
-				BCScache["gear"].holy = BCScache["gear"].holy + (cached.holy or 0)
-				BCScache["gear"].nature = BCScache["gear"].nature + (cached.nature or 0)
-				BCScache["gear"].shadow = BCScache["gear"].shadow + (cached.shadow or 0)
-				BCScache["gear"].healing = BCScache["gear"].healing + (cached.healing or 0)
-				BCScache["gear"].mp5 = BCScache["gear"].mp5 + (cached.mp5 or 0)
-				BCScache["gear"].casting = BCScache["gear"].casting + (cached.casting or 0)
-				BCScache["gear"].haste = BCScache["gear"].haste + (cached.haste or 0)
-				BCScache["gear"].spell_haste = BCScache["gear"].spell_haste + (cached.spell_haste or 0)
-				BCScache["gear"].armor_pen = BCScache["gear"].armor_pen + (cached.armor_pen or 0)
-				BCScache["gear"].spell_pen = BCScache["gear"].spell_pen + (cached.spell_pen or 0)
-
-				-- Handle set bonuses (only count once per set)
-				if cached.set_hit and cached.set_hit_name and not SetBonus.hit[cached.set_hit_name] then
-					SetBonus.hit[cached.set_hit_name] = true
-					BCScache["gear"].hit = BCScache["gear"].hit + cached.set_hit
-				end
-				if cached.set_spell_hit and cached.set_spell_hit_name and not SetBonus.spellHit[cached.set_spell_hit_name] then
-					SetBonus.spellHit[cached.set_spell_hit_name] = true
-					BCScache["gear"].spell_hit = BCScache["gear"].spell_hit + cached.set_spell_hit
-				end
-				if cached.set_ranged_crit and cached.set_ranged_crit_name and not SetBonus.rangedCrit[cached.set_ranged_crit_name] then
-					SetBonus.rangedCrit[cached.set_ranged_crit_name] = true
-					BCScache["gear"].ranged_crit = BCScache["gear"].ranged_crit + cached.set_ranged_crit
-				end
-				if cached.set_spell_crit and cached.set_spell_crit_name and not SetBonus.spellCrit[cached.set_spell_crit_name] then
-					SetBonus.spellCrit[cached.set_spell_crit_name] = true
-					BCScache["gear"].spell_crit = BCScache["gear"].spell_crit + cached.set_spell_crit
-				end
-				if cached.set_spell_power and cached.set_spell_power_name and not SetBonus.spellPower[cached.set_spell_power_name] then
-					SetBonus.spellPower[cached.set_spell_power_name] = true
-					BCScache["gear"].damage_and_healing = BCScache["gear"].damage_and_healing + cached.set_spell_power
-				end
-				if cached.set_healing and cached.set_healing_name and not SetBonus.healingPower[cached.set_healing_name] then
-					SetBonus.healingPower[cached.set_healing_name] = true
-					BCScache["gear"].healing = BCScache["gear"].healing + cached.set_healing
-				end
-				if cached.set_casting and cached.set_casting_name and not SetBonus.mp5[cached.set_casting_name] then
-					SetBonus.mp5[cached.set_casting_name] = true
-					BCScache["gear"].casting = BCScache["gear"].casting + cached.set_casting
-				end
-				if cached.set_mp5 and cached.set_mp5_name and not SetBonus.mp5[cached.set_mp5_name] then
-					SetBonus.mp5[cached.set_mp5_name] = true
-					BCScache["gear"].mp5 = BCScache["gear"].mp5 + cached.set_mp5
-				end
-				if cached.set_haste and cached.set_haste_name and not SetBonus.haste[cached.set_haste_name] then
-					SetBonus.haste[cached.set_haste_name] = true
-					BCScache["gear"].haste = BCScache["gear"].haste + cached.set_haste
-				end
-				if cached.set_armor_pen and cached.set_armor_pen_name and not SetBonus.armor_pen[cached.set_armor_pen_name] then
-					SetBonus.armor_pen[cached.set_armor_pen_name] = true
-					BCScache["gear"].armor_pen = BCScache["gear"].armor_pen + cached.set_armor_pen
-				end
-				if cached.set_spell_pen and cached.set_spell_pen_name and not SetBonus.spell_pen[cached.set_spell_pen_name] then
-					SetBonus.spell_pen[cached.set_spell_pen_name] = true
-					BCScache["gear"].spell_pen = BCScache["gear"].spell_pen + cached.set_spell_pen
-				end
-				-- Priest set bonuses
-				if playerClass == "PRIEST" then
-					if cached.set_priest_holy and cached.set_priest_holy_name and not SetBonus.spellCritClass[cached.set_priest_holy_name] then
-						SetBonus.spellCritClass[cached.set_priest_holy_name] = true
-						BCScache["gear"].priest_holy_spells = BCScache["gear"].priest_holy_spells + cached.set_priest_holy
-					end
-					if cached.set_priest_prayer and cached.set_priest_prayer_name and not SetBonus.spellCritClass[cached.set_priest_prayer_name] then
-						SetBonus.spellCritClass[cached.set_priest_prayer_name] = true
-						BCScache["gear"].priest_prayer = BCScache["gear"].priest_prayer + cached.set_priest_prayer
+					elseif strfind(text, P.USE) then
+						local buff = Client.ItemBuff(link)
+						if buff then useTexts[buff] = text end
+					elseif not (strfind(text, P.SET_INACTIVE) or strfind(text, P.PROC)) then
+						Match(P.GEAR, text, stats)
 					end
 				end
-
-				EquippedItems[slot] = itemLink
 			end
-		else
-			EquippedItems[slot] = nil
+			Sum(gear, stats)
+			AddSource("gear", name, stats)
 		end
 	end
 
-	-- Scan weapon for temporary enhancements (wizard oils, mana oils)
-	-- These must use SetInventoryItem, not SetHyperlink
-	if BCS_Tooltip:SetInventoryItem("player", 16) then
-		for line = 1, BCS_Tooltip:NumLines() do
-			local text = _G[BCS_Prefix .. "TextLeft" .. line]:GetText()
-			if text then
-				if strfind(text, L["^Brilliant Wizard Oil"]) then
-					BCScache["gear"].damage_and_healing = BCScache["gear"].damage_and_healing + 36
-					BCScache["gear"].spell_crit = BCScache["gear"].spell_crit + 1
-					break
-				elseif strfind(text, L["^Lesser Wizard Oil"]) then
-					BCScache["gear"].damage_and_healing = BCScache["gear"].damage_and_healing + 16
-					break
-				elseif strfind(text, L["^Minor Wizard Oil"]) then
-					BCScache["gear"].damage_and_healing = BCScache["gear"].damage_and_healing + 8
-					break
-				elseif strfind(text, L["^Wizard Oil"]) then
-					BCScache["gear"].damage_and_healing = BCScache["gear"].damage_and_healing + 24
-					break
-				elseif strfind(text, L["^Brilliant Mana Oil"]) then
-					BCScache["gear"].healing = BCScache["gear"].healing + 25
-					BCScache["gear"].mp5 = BCScache["gear"].mp5 + 12
-					break
-				elseif strfind(text, L["^Lesser Mana Oil"]) then
-					BCScache["gear"].mp5 = BCScache["gear"].mp5 + 8
-					break
-				elseif strfind(text, L["^Minor Mana Oil"]) then
-					BCScache["gear"].mp5 = BCScache["gear"].mp5 + 4
-					break
-				end
+	-- oils are not part of the item link
+	ResetTooltip()
+	if Client.ReadTemporaryEnchant(tooltip) then
+		for line = 1, tooltip:NumLines() do
+			local text = GetLine(line)
+			local stats = {}
+			if text and Match(P.OILS, text, stats) then
+				Sum(gear, stats)
+				AddSource("gear", text, stats)
+				break
 			end
-		end
-		-- Hunter gets more hit with Surefooted when dual wielding
-		if surefooted and OffhandHasWeapon() then
-			BCScache["gear"].hit = BCScache["gear"].hit + tonumber(surefooted)
 		end
 	end
 end
 
--- Unified talent scanning
-local function ScanAllTalents()
-	-- Reset talent cache values
-	for k in pairs(BCScache["talents"]) do BCScache["talents"][k] = 0 end
+-- talents ------------------------------------------------------------------------------
 
-	-- Reset class-specific talent variables
-	impInnerFire = nil
-	spiritualGuidance = nil
-	ironClad = nil
-	toughness = nil
-	waterShield = nil
-	vengefulStrikes = nil
-	masterOfArms = nil
-	surefooted = nil
-	enhancingTotems = nil
-
-	-- Reset class-specific talent caches
-	twipe(TalentCache)
-
-	-- Scan all talents ONCE
+local function ForEachTalentLine(fn)
 	for tab = 1, GetNumTalentTabs() do
 		for talent = 1, GetNumTalents(tab) do
-			local _, _, _, _, rank = GetTalentInfo(tab, talent)
+			local name, _, _, _, rank = GetTalentInfo(tab, talent)
 			if rank and rank > 0 then
-				BCS_Tooltip:SetTalent(tab, talent)
-				for line = 1, BCS_Tooltip:NumLines() do
-					local text = _G[BCS_Prefix .. "TextLeft" .. line]:GetText()
-					if text then
-						if text == TOOLTIP_TALENT_NEXT_RANK then break end
-						local _, _, value, value1
-
-						-- ===== MELEE HIT =====
-						-- Rogue
-						_, _, value = strfind(text, L["Increases your chance to hit with melee weapons by (%d)%%."])
-						if value then BCScache["talents"].hit = BCScache["talents"].hit + tonumber(value) end
-
-						-- Hunter
-						_, _, value, value1 = strfind(text, L["Increases hit chance by (%d+)%%, and by an additional (%d+)%% while dual wielding"])
-						if value then
-							BCScache["talents"].hit = BCScache["talents"].hit + tonumber(value)
-							surefooted = tonumber(value1)
-						end
-
-						-- Druid Natural Weapons / Paladin Precision
-						_, _, value = strfind(text, L["Also increases chance to hit with melee attacks and spells by (%d+)%%."])
-						if value then
-							BCScache["talents"].hit = BCScache["talents"].hit + tonumber(value)
-							BCScache["talents"].spell_hit = BCScache["talents"].spell_hit + tonumber(value)
-						end
-
-						_, _, value = strfind(text, L["Increases your chance to hit with melee attacks and spells by (%d+)%%."])
-						if value then
-							BCScache["talents"].hit = BCScache["talents"].hit + tonumber(value)
-							BCScache["talents"].spell_hit = BCScache["talents"].spell_hit + tonumber(value)
-						end
-
-						-- Shaman Elemental Devastation (proc)
-						_, _, value = strfind(text, L["Increases your chance to hit with spells and melee attacks by (%d+)%%"])
-						if value then
-							BCScache["talents"].hit = BCScache["talents"].hit + tonumber(value)
-							BCScache["talents"].spell_hit = BCScache["talents"].spell_hit + tonumber(value)
-						end
-
-						-- ===== SPELL HIT (school-specific) =====
-						-- Mage Elemental Precision
-						_, _, value = strfind(text, L["Reduces the chance that the opponent can resist your Frost and Fire spells by (%d)%%."])
-						if value then
-							BCScache["talents"].spell_hit_fire = BCScache["talents"].spell_hit_fire + tonumber(value)
-							BCScache["talents"].spell_hit_frost = BCScache["talents"].spell_hit_frost + tonumber(value)
-						end
-
-						-- Mage Arcane Focus
-						_, _, value = strfind(text, L["Reduces the chance that the opponent can resist your Arcane spells by (%d+)%%."])
-						if value then BCScache["talents"].spell_hit_arcane = BCScache["talents"].spell_hit_arcane + tonumber(value) end
-
-						-- Priest Piercing Light
-						_, _, value = strfind(text, L["Reduces the chance for enemies to resist your Holy and Discipline spells by (%d+)%%."])
-						if value then BCScache["talents"].spell_hit_holy = BCScache["talents"].spell_hit_holy + tonumber(value) end
-
-						-- Priest Shadow Focus
-						_, _, value = strfind(text, L["Reduces your target's chance to resist your Shadow spells by (%d+)%%."])
-						if value then BCScache["talents"].spell_hit_shadow = BCScache["talents"].spell_hit_shadow + tonumber(value) end
-
-						-- Warlock Suppression
-						_, _, value = strfind(text, L["Reduces the chance for enemies to resist your Affliction spells by (%d+)%%."])
-						if value then BCScache["talents"].spell_hit_shadow = BCScache["talents"].spell_hit_shadow + tonumber(value) end
-
-						-- ===== RANGED CRIT =====
-						-- Hunter Lethal Shots
-						_, _, value = strfind(text, L["Increases your critical strike chance with ranged weapons by (%d)%%."])
-						if value then BCScache["talents"].ranged_crit = BCScache["talents"].ranged_crit + tonumber(value) end
-
-						-- Hunter Killer Instinct
-						_, _, value = strfind(text, L["Increases your critical strike chance with all attacks by (%d)%%."])
-						if value then BCScache["talents"].ranged_crit = BCScache["talents"].ranged_crit + tonumber(value) end
-
-						-- ===== SPELL CRIT =====
-						-- Mage Arcane Instability
-						_, _, value = strfind(text, L["Increases your spell damage and critical srike chance by (%d+)%%."])
-						if value then BCScache["talents"].spell_crit = BCScache["talents"].spell_crit + tonumber(value) end
-
-						-- ===== MANA REGEN =====
-						-- Priest Meditation / Druid Reflection / Mage Arcane Meditation
-						_, _, value = strfind(text, L["Allows (%d+)%% of your Mana regeneration to continue while casting."])
-						if value then
-							BCScache["talents"].casting = BCScache["talents"].casting + tonumber(value)
-							waterShield = rank
-						end
-
-						-- ===== HASTE =====
-						-- Priest Mental Strength
-						_, _, value = strfind(text, L["Increases your total intellect by %d+%% and your spell casting speed by (%d+)%%"])
-						if value then BCScache["talents"].spell_haste = BCScache["talents"].spell_haste + tonumber(value) end
-
-						-- Paladin Vengeful Strikes
-						_, _, value = strfind(text, L["Zeal increases your attack and casting speed by an additional (%d+)%% per stack"])
-						if value then vengefulStrikes = tonumber(value) end
-
-						-- Rogue Blade Rush
-						_, _, value = strfind(text, L["Increases your melee attack speed by (%d+)%%"])
-						if value then BCScache["talents"].haste = BCScache["talents"].haste + tonumber(value) end
-
-						-- ===== ARMOR PEN =====
-						-- Warrior Master of Arms
-						_, _, value = strfind(text, L["Causes your attacks to ignore (%d+) of your target's Armor per level"])
-						if value then masterOfArms = tonumber(value) * UnitLevel("player") end
-
-						-- ===== CLASS-SPECIFIC TALENTS =====
-						-- Priest Spiritual Guidance
-						_, _, value = strfind(text, L["Increases spell damage and healing by up to (%d+)%% of your total Spirit."])
-						if value then spiritualGuidance = tonumber(value) end
-
-						-- Priest Improved Inner Fire
-						_, _, value = strfind(text, L["Increases the effects of your Inner Fire spell by (%d+)%%."])
-						if value then impInnerFire = tonumber(value) end
-
-						-- Paladin Ironclad
-						_, _, value = strfind(text, L["Increases healing done by spells and effects by up to (%d+)%% of your Armor from items"])
-						if value then ironClad = tonumber(value) end
-
-						-- Paladin Toughness
-						_, _, value = strfind(text, L["Increases your armor value from items by (%d+)%%."])
-						if value then toughness = tonumber(value) end
-
-						-- Shaman Enhancing Totems
-						_, _, value = strfind(text, L["increases block amount by (%d+)%%"])
-						if value then
-							enhancingTotems = tonumber(value)
-							BCScache["talents"].enhancing_totems = tonumber(value)
-						end
-
-						-- ===== BLOCK VALUE TALENTS =====
-						-- Warrior/Paladin Shield Specialization
-						_, _, value = strfind(text, L["amount of damage absorbed by your shield by (%d+)%%"])
-						if value then BCScache["talents"].block_mod = BCScache["talents"].block_mod + tonumber(value) end
-
-						-- Shaman Shield Specialization
-						_, _, value = strfind(text, L["increases the amount blocked by (%d+)%%"])
-						if value then BCScache["talents"].block_mod = BCScache["talents"].block_mod + tonumber(value) end
-
-						-- ===== CLASS-SPECIFIC SPELL CRIT =====
-						if playerClass == "PALADIN" then
-							-- Holy Power
-							_, _, value = strfind(text, L["Increases the critical effect chance of your Holy Light and Flash of Light by (%d+)%%."])
-							if value then
-								TalentCache.paladin_holy_light = TalentCache.paladin_holy_light + tonumber(value)
-								TalentCache.paladin_flash = TalentCache.paladin_flash + tonumber(value)
-							end
-							-- Divine Favor
-							_, _, value = strfind(text, L["Improves your chance to get a critical strike with Holy Shock by (%d+)%%."])
-							if value then TalentCache.paladin_shock = TalentCache.paladin_shock + tonumber(value) end
-
-						elseif playerClass == "DRUID" then
-							-- Improved Moonfire
-							_, _, value = strfind(text, L["Increases the damage and critical strike chance of your Moonfire spell by (%d+)%%."])
-							if value then TalentCache.druid_moonfire = TalentCache.druid_moonfire + tonumber(value) end
-							-- Improved Regrowth
-							_, _, value = strfind(text, L["Increases the critical effect chance of your Regrowth spell by (%d+)%%."])
-							if value then TalentCache.druid_regrowth = TalentCache.druid_regrowth + tonumber(value) end
-
-						elseif playerClass == "WARLOCK" then
-							-- Devastation
-							_, _, value = strfind(text, L["Increases the critical strike chance of your Destruction spells by (%d+)%%."])
-							if value then
-								TalentCache.warlock_destruction_spells = TalentCache.warlock_destruction_spells + tonumber(value)
-								TalentCache.warlock_searing_pain = TalentCache.warlock_searing_pain + tonumber(value)
-							end
-							-- Improved Searing Pain
-							_, _, value = strfind(text, L["Increases the critical strike chance of your Searing Pain spell by (%d+)%%."])
-							if value then TalentCache.warlock_searing_pain = TalentCache.warlock_searing_pain + tonumber(value) end
-
-						elseif playerClass == "MAGE" then
-							-- Arcane Impact
-							_, _, value = strfind(text, L["Increases the critical strike chance of your Arcane Explosion and Arcane Missiles spells by an additional (%d+)%%."])
-							if value then TalentCache.mage_arcane_spells = TalentCache.mage_arcane_spells + tonumber(value) end
-							-- Incinerate
-							_, _, value = strfind(text, L["Increases the critical strike chance of your Fire Blast and Scorch spells by (%d+)%%."])
-							if value then
-								TalentCache.mage_fireblast = TalentCache.mage_fireblast + tonumber(value)
-								TalentCache.mage_scorch = TalentCache.mage_scorch + tonumber(value)
-							end
-							-- Improved Flamestrike
-							_, _, value = strfind(text, L["Increases the critical strike chance of your Flamestrike spell by (%d+)%%."])
-							if value then TalentCache.mage_flamestrike = TalentCache.mage_flamestrike + tonumber(value) end
-							-- Critical Mass
-							_, _, value = strfind(text, L["Increases the critical strike chance of your Fire spells by (%d+)%%."])
-							if value then
-								TalentCache.mage_fire_spells = TalentCache.mage_fire_spells + tonumber(value)
-								TalentCache.mage_fireblast = TalentCache.mage_fireblast + tonumber(value)
-								TalentCache.mage_flamestrike = TalentCache.mage_flamestrike + tonumber(value)
-								TalentCache.mage_scorch = TalentCache.mage_scorch + tonumber(value)
-							end
-							-- Shatter
-							_, _, value = strfind(text, L["Increases the critical strike chance of all your spells against frozen targets by (%d+)%%."])
-							if value then TalentCache.mage_shatter = TalentCache.mage_shatter + tonumber(value) end
-
-						elseif playerClass == "PRIEST" then
-							-- Divinity
-							_, _, value = strfind(text, L["Increases the critical effect chance of your Holy and Discipline spells by (%d+)%%."])
-							if value then
-								TalentCache.priest_holy_spells = TalentCache.priest_holy_spells + tonumber(value)
-								TalentCache.priest_discipline_spells = TalentCache.priest_discipline_spells + tonumber(value)
-							end
-							-- Force of Will
-							_, _, value = strfind(text, L["Increases your spell damage and the critical strike chance of your offensive spells by (%d+)%%"])
-							if value then TalentCache.priest_offensive_spells = TalentCache.priest_offensive_spells + tonumber(value) end
-
-						elseif playerClass == "SHAMAN" then
-							-- Call of Thunder
-							_, _, value = strfind(text, L["Increases the critical strike chance of your Lightning Bolt and Chain Lightning spells by an additional (%d+)%%."])
-							if value then
-								TalentCache.shaman_lightning_bolt = TalentCache.shaman_lightning_bolt + tonumber(value)
-								TalentCache.shaman_chain_lightning = TalentCache.shaman_chain_lightning + tonumber(value)
-							end
-							-- Tidal Mastery
-							_, _, value = strfind(text, L["Increases the critical effect chance of your healing and lightning spells by (%d+)%%."])
-							if value then
-								TalentCache.shaman_lightning_bolt = TalentCache.shaman_lightning_bolt + tonumber(value)
-								TalentCache.shaman_chain_lightning = TalentCache.shaman_chain_lightning + tonumber(value)
-								TalentCache.shaman_lightning_shield = TalentCache.shaman_lightning_shield + tonumber(value)
-								TalentCache.shaman_healing_spells = TalentCache.shaman_healing_spells + tonumber(value)
-							end
-						end
-					end
+				ResetTooltip()
+				Client.ReadTalent(tooltip, tab, talent)
+				for line = 1, tooltip:NumLines() do
+					local text = GetLine(line)
+					if text == TOOLTIP_TALENT_NEXT_RANK then break end
+					if text then fn(text, name, rank) end
 				end
 			end
 		end
 	end
 end
 
--- Aura cache for quick lookups
-local AuraCache = {
-	buffs = {},  -- text -> count (multiple buffs can have same text)
-	debuffs = {}, -- text -> count
-	zealStacks = 0,       -- cached during main scan
-	waterShieldStacks = 0 -- cached during main scan
-}
-
--- Buff parse cache: stores parsed stat values keyed by tooltip text
--- This avoids re-parsing the same buff text repeatedly when auras change
--- Structure: BuffTextParseCache[text] = { stat_key = value } or false if no stats found
-local BuffTextParseCache = {}
-local DebuffTextParseCache = {}
-
--- Parse a single buff text line and return a table of found stats
--- Returns false if no stats found, or a table of {stat_key = value}
-local function ParseBuffText(text)
-	local result = {}
-	local found = false
-	local _, _, value, value2
-
-	-- ===== HIT =====
-	_, _, value = strfind(text, L["Chance to hit increased by (%d)%%."])
-	if value then result.hit = (result.hit or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Improves your chance to hit by (%d+)%%."])
-	if value then result.hit = (result.hit or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Increases attack power by %d+ and chance to hit by (%d+)%%."])
-	if value then result.hit = (result.hit or 0) + tonumber(value); found = true end
-
-	-- ===== SPELL HIT =====
-	_, _, value = strfind(text, L["Spell hit chance increased by (%d+)%%."])
-	if value then result.spell_hit = (result.spell_hit or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Increases your chance to hit with spells by (%d+)%%"])
-	if value then result.spell_hit = (result.spell_hit or 0) + tonumber(value); found = true end
-
-	-- ===== RANGED CRIT =====
-	if strfind(text, L["Increases critical chance of spells by 10%%, melee and ranged by 5%% and grants 140 attack power. 120 minute duration."]) then
-		result.ranged_crit = (result.ranged_crit or 0) + 5
-		result.spell_crit = (result.spell_crit or 0) + 10
-		found = true
-	end
-
-	_, _, value = strfind(text, L["Agility increased by 25, Critical hit chance increases by (%d)%%."])
-	if value then result.ranged_crit = (result.ranged_crit or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Increases chance for a melee, ranged, or spell critical by (%d+)%% and all attributes by %d+."])
-	if value then
-		result.ranged_crit = (result.ranged_crit or 0) + tonumber(value)
-		result.spell_crit = (result.spell_crit or 0) + tonumber(value)
-		found = true
-	end
-
-	_, _, value = strfind(text, L["Critical strike chance increased by (%d+)%%."])
-	if value then result.ranged_crit = (result.ranged_crit or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Increases ranged and melee critical chance by (%d+)%%."])
-	if value then result.ranged_crit = (result.ranged_crit or 0) + tonumber(value); found = true end
-
-	-- ===== SPELL CRIT =====
-	_, _, value = strfind(text, L["Chance for a critical hit with a spell increased by (%d+)%%."])
-	if value then result.spell_crit = (result.spell_crit or 0) + tonumber(value); found = true end
-
-	if strfind(text, L["Inner Focus"]) then
-		result.spell_crit = (result.spell_crit or 0) + 25
-		found = true
-	end
-
-	_, _, value = strfind(text, L["Increases spell critical chance by (%d)%%."])
-	if value then result.spell_crit = (result.spell_crit or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Chance to get a critical strike with spells is increased by (%d+)%%"])
-	if value then result.spell_crit = (result.spell_crit or 0) + tonumber(value); found = true end
-
-	if strfind(text, L["While active, target's critical hit chance with spells and attacks increases by 10%%."]) then
-		result.spell_crit = (result.spell_crit or 0) + 10
-		found = true
-	end
-
-	_, _, value = strfind(text, L["Critical strike chance with spells and melee attacks increased by (%d+)%%."])
-	if value then result.spell_crit = (result.spell_crit or 0) + tonumber(value); found = true end
-
-	-- ===== SPELL POWER =====
-	_, _, value = strfind(text, L["Magical damage dealt is increased by up to (%d+)."])
-	if value then result.only_damage = (result.only_damage or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Increases damage and healing done by magical spells and effects by up to (%d+)%."])
-	if value then result.damage_and_healing = (result.damage_and_healing or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Your damage and healing done by magical spells and effects is increased by up to (%d+)"])
-	if value then result.damage_and_healing = (result.damage_and_healing or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Spell damage and healing increased by up to (%d+)"])
-	if value then result.damage_and_healing = (result.damage_and_healing or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Magical damage dealt by spells and abilities is increased by up to (%d+)"])
-	if value then result.only_damage = (result.only_damage or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Spell damage is increased by up to (%d+)"])
-	if value then result.only_damage = (result.only_damage or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Spell damage increased by up to (%d+)"])
-	if value then result.only_damage = (result.only_damage or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Spell Damage increased by (%d+)"])
-	if value then result.only_damage = (result.only_damage or 0) + tonumber(value); found = true end
-
-	-- Inner Fire (raw value, talent modifier applied later)
-	_, _, value = strfind(text, L["Increased damage done by magical spells and effects by (%d+)."])
-	if value then result.inner_fire = tonumber(value); found = true end
-
-	-- School-specific auras
-	_, _, value = strfind(text, L["Arcane damage dealt by spells and abilities is increased by up to (%d+)"])
-	if value then result.arcane = (result.arcane or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Fire damage dealt by spells and abilities is increased by up to (%d+)"])
-	if value then result.fire = (result.fire or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Frost damage dealt by spells and abilities is increased by up to (%d+)"])
-	if value then result.frost = (result.frost or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Holy damage dealt by spells and abilities is increased by up to (%d+)"])
-	if value then result.holy = (result.holy or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Nature damage dealt by spells and abilities is increased by up to (%d+)"])
-	if value then result.nature = (result.nature or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Shadow damage dealt by spells and abilities is increased by up to (%d+)"])
-	if value then result.shadow = (result.shadow or 0) + tonumber(value); found = true end
-
-	-- ===== HEALING =====
-	_, _, value = strfind(text, L["Healing done by magical spells is increased by up to (%d+)."])
-	if value then result.healing = (result.healing or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Increases healing done by magical spells by up to (%d+) for 3600 sec."])
-	if value then result.healing = (result.healing or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Healing increased by up to (%d+)."])
-	if value then result.healing = (result.healing or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Healing spells increased by up to (%d+)."])
-	if value then result.healing = (result.healing or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Increases healing done by magical spells and effects by up to (%d+)."])
-	if value then result.healing = (result.healing or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Healing done is increased by up to (%d+)"])
-	if value then result.healing = (result.healing or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Healing Bonus increased by (%d+)"])
-	if value then result.healing = (result.healing or 0) + tonumber(value); found = true end
-
-	-- ===== MP5 =====
-	_, _, value = strfind(text, L["Increases hitpoints by 300. 15%% haste to melee attacks. (%d+) mana regen every 5 seconds."])
-	if value then result.mp5 = (result.mp5 or 0) + 10; found = true end
-
-	_, _, value = strfind(text, L["Restores (%d+) mana per 5 sec."])
-	if value then result.mp5 = (result.mp5 or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Regenerating (%d+) Mana every 5 seconds."])
-	if value then result.mp5 = (result.mp5 or 0) + tonumber(value) * 2.5; found = true end
-
-	_, _, value = strfind(text, L["Regenerate (%d+) mana per 5 sec."])
-	if value then result.mp5 = (result.mp5 or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Mana Regeneration increased by (%d+) every 5 seconds."])
-	if value then result.mp5 = (result.mp5 or 0) + tonumber(value) * 2.5; found = true end
-
-	_, _, value = strfind(text, L["Restores (%d+) mana every 1 sec."])
-	if value then result.mp5 = (result.mp5 or 0) + tonumber(value) * 5; found = true end
-
-	_, _, value = strfind(text, L["Restores (%d+) mana per 5 seconds."])
-	if value then result.mp5 = (result.mp5 or 0) + tonumber(value); found = true end
-
-	-- ===== CASTING % =====
-	_, _, value = strfind(text, L["(%d+)%% of your Mana regeneration continuing while casting."])
-	if value then result.casting = (result.casting or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["(%d+)%% of your mana regeneration to continue while casting."])
-	if value then result.casting = (result.casting or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["Allows (%d+)%% of mana regeneration while casting."])
-	if value then result.casting = (result.casting or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["continue (%d+)%% of their Mana regeneration"])
-	if value then result.casting = (result.casting or 0) + tonumber(value); found = true end
-
-	-- ===== HASTE =====
-	_, _, value, value2 = strfind(text, L["^Increases attack speed by (%d+)%% and spell casting speed by (%d+)%%"])
-	if value then result.haste = (result.haste or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["^Increases attack and spell casting speed by (%d+)%%"])
-	if value then result.haste = (result.haste or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["increases casting speed by (%d+)%%"])
-	if value then result.spell_haste = (result.spell_haste or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["^Increases casting and attack speed by (%d+)%%"])
-	if value then result.haste = (result.haste or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["^Increases attack and casting speed by (%d+)%%"])
-	if value then result.haste = (result.haste or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["^Casting speed increased by (%d+)%%"])
-	if value then result.spell_haste = (result.spell_haste or 0) + tonumber(value); found = true end
-
-	-- Zeal base haste (raw value, vengeful strikes modifier applied later)
-	_, _, value = strfind(text, L["^Attack and casting speed increased by (%d+)%%"])
-	if value then result.zeal_haste = tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["^Increases your attack and casting speed by (%d+)%%"])
-	if value then result.haste = (result.haste or 0) + tonumber(value); found = true end
-
-	-- ===== ARMOR PEN =====
-	_, _, value = strfind(text, L["^Ignore (%d+) of enemies' armor"])
-	if value then result.armor_pen = (result.armor_pen or 0) + tonumber(value); found = true end
-
-	_, _, value = strfind(text, L["^Current target's armor is reduced by (%d+)"])
-	if value then result.armor_pen = (result.armor_pen or 0) + tonumber(value); found = true end
-
-	-- ===== CLASS-SPECIFIC AURAS =====
-	if playerClass == "WARLOCK" then
-		_, _, value = strfind(text, L["Increases critical strike chance of Fire spells by (%d+)%%"])
-		if value then result.warlock_fire_spells = tonumber(value); found = true end
-	elseif playerClass == "MAGE" then
-		_, _, value = strfind(text, L["Increases critical strike chance from Fire damage spells by (%d+)%%."])
-		if value then result.mage_fire_spells = tonumber(value); found = true end
-	elseif playerClass == "SHAMAN" then
-		if strfind(text, L["Elemental Mastery"]) then
-			result.shaman_elemental_mastery = true
-			found = true
+local shadowform = false
+local function ScanTalents()
+	Clear(talents)
+	sources.talents = {}
+	ForEachTalentLine(function(text, name)
+		local stats = {}
+		if Match(P.TALENTS, text, stats) then
+			Sum(talents, stats)
+			AddSource("talents", name, stats)
 		end
-	end
-
-	return found and result or false
+	end)
+	shadowform = playerClass == "PRIEST" and Client.KnowsSpell(P.IMPROVED_SHADOWFORM)
 end
 
--- Parse a single debuff text line and return a table of found stats
-local function ParseDebuffText(text)
-	local result = {}
-	local found = false
-	local _, _, value
+-- buffs and debuffs ----------------------------------------------------------------------
 
-	_, _, value = strfind(text, L["Chance to hit reduced by (%d+)%%."])
-	if value then result.hit_debuff = (result.hit_debuff or 0) + tonumber(value); found = true end
+local buffTexts = {}          -- text -> how many buffs have it
+local parsed = {}             -- text -> stats, or false when it holds none
+local parsedDebuffs = {}
+local ZEAL = "Interface\\Icons\\Spell_Holy_CrusaderStrike"
+local WATER_SHIELD = "Interface\\Icons\\Ability_Shaman_WaterShield"
 
-	_, _, value = strfind(text, L["Chance to hit decreased by (%d+)%% and %d+ Nature damage every %d+ sec."])
-	if value then result.hit_debuff = (result.hit_debuff or 0) + tonumber(value); found = true end
-
-	if strfind(text, L["Lowered chance to hit."]) then
-		result.hit_debuff = (result.hit_debuff or 0) + 25
-		found = true
+local function MatchAnyHaste(text, stats)
+	text = string.lower(text)
+	if not (strfind(text, "speed") or strfind(text, "haste")) then return end
+	for _, word in ipairs(P.NO_HASTE) do
+		if strfind(text, word) then return end
 	end
-
-	_, _, value = strfind(text, L["Spell critical-hit chance reduced by (%d+)%%."])
-	if value then result.spell_crit_debuff = tonumber(value); found = true end
-
-	return found and result or false
-end
-
--- Apply cached buff stats to BCScache["auras"], handling dynamic modifiers
--- count: number of times this text appeared (for duplicate buff text)
-local function ApplyBuffStats(stats, count)
-	if not stats then return end
-	count = count or 1
-
-	-- Direct stat additions (multiplied by count)
-	if stats.hit then BCScache["auras"].hit = BCScache["auras"].hit + stats.hit * count end
-	if stats.spell_hit then BCScache["auras"].spell_hit = BCScache["auras"].spell_hit + stats.spell_hit * count end
-	if stats.ranged_crit then BCScache["auras"].ranged_crit = BCScache["auras"].ranged_crit + stats.ranged_crit * count end
-	if stats.spell_crit then BCScache["auras"].spell_crit = BCScache["auras"].spell_crit + stats.spell_crit * count end
-	if stats.only_damage then BCScache["auras"].only_damage = BCScache["auras"].only_damage + stats.only_damage * count end
-	if stats.damage_and_healing then BCScache["auras"].damage_and_healing = BCScache["auras"].damage_and_healing + stats.damage_and_healing * count end
-	if stats.arcane then BCScache["auras"].arcane = BCScache["auras"].arcane + stats.arcane * count end
-	if stats.fire then BCScache["auras"].fire = BCScache["auras"].fire + stats.fire * count end
-	if stats.frost then BCScache["auras"].frost = BCScache["auras"].frost + stats.frost * count end
-	if stats.holy then BCScache["auras"].holy = BCScache["auras"].holy + stats.holy * count end
-	if stats.nature then BCScache["auras"].nature = BCScache["auras"].nature + stats.nature * count end
-	if stats.shadow then BCScache["auras"].shadow = BCScache["auras"].shadow + stats.shadow * count end
-	if stats.healing then BCScache["auras"].healing = BCScache["auras"].healing + stats.healing * count end
-	if stats.mp5 then BCScache["auras"].mp5 = BCScache["auras"].mp5 + stats.mp5 * count end
-	if stats.casting then BCScache["auras"].casting = BCScache["auras"].casting + stats.casting * count end
-	if stats.haste then BCScache["auras"].haste = BCScache["auras"].haste + stats.haste * count end
-	if stats.spell_haste then BCScache["auras"].spell_haste = BCScache["auras"].spell_haste + stats.spell_haste * count end
-	if stats.armor_pen then BCScache["auras"].armor_pen = BCScache["auras"].armor_pen + stats.armor_pen * count end
-
-	-- Inner Fire with talent modifier (multiplied by count)
-	if stats.inner_fire then
-		local value = stats.inner_fire
-		if impInnerFire then
-			value = floor((value * (impInnerFire / 100)) + value)
+	for _, rule in ipairs(P.ANY_HASTE) do
+		if not stats.haste and not stats[rule[2]] then
+			local _, _, value = strfind(text, rule[1])
+			if value then stats[rule[2]] = tonumber(value) end
 		end
-		BCScache["auras"].only_damage = BCScache["auras"].only_damage + value * count
-	end
-
-	-- Zeal with Vengeful Strikes modifier (uses cached stacks from main scan)
-	-- Note: count not applied here as zeal stacks are already tracked separately
-	if stats.zeal_haste then
-		local value = stats.zeal_haste
-		if vengefulStrikes and AuraCache.zealStacks > 0 then
-			value = value + (vengefulStrikes * AuraCache.zealStacks)
-		end
-		BCScache["auras"].haste = BCScache["auras"].haste + value
-	end
-
-	-- Class-specific updates (multiplied by count)
-	if stats.warlock_fire_spells then
-		BCScache["auras"].warlock_fire_spells = BCScache["auras"].warlock_fire_spells + stats.warlock_fire_spells * count
-	end
-	if stats.mage_fire_spells then
-		BCScache["auras"].mage_fire_spells = BCScache["auras"].mage_fire_spells + stats.mage_fire_spells * count
-		BCScache["auras"].mage_fireblast = BCScache["auras"].mage_fireblast + stats.mage_fire_spells * count
-		BCScache["auras"].mage_flamestrike = BCScache["auras"].mage_flamestrike + stats.mage_fire_spells * count
-		BCScache["auras"].mage_scorch = BCScache["auras"].mage_scorch + stats.mage_fire_spells * count
-	end
-	if stats.shaman_elemental_mastery then
-		BCScache["auras"].shaman_lightning_bolt = 100
-		BCScache["auras"].shaman_chain_lightning = 100
-		BCScache["auras"].shaman_firefrost_spells = 100
 	end
 end
 
--- Apply cached debuff stats to BCScache["auras"]
--- count: number of times this text appeared
-local function ApplyDebuffStats(stats, count)
-	if not stats then return end
-	count = count or 1
+local POWER = { "damage_and_healing", "only_damage", "healing", "arcane", "fire", "frost", "holy", "nature", "shadow", "inner_fire" }
 
-	if stats.hit_debuff then BCScache["auras"].hit_debuff = BCScache["auras"].hit_debuff + stats.hit_debuff * count end
-	if stats.spell_crit_debuff then BCScache["auras"].spell_crit = BCScache["auras"].spell_crit - stats.spell_crit_debuff * count end
-end
-
--- Unified aura scanning
-local function ScanAllAuras()
-	-- Reset aura cache values
-	for k in pairs(BCScache["auras"]) do BCScache["auras"][k] = 0 end
-
-	-- Reset aura text cache
-	twipe(AuraCache.buffs)
-	twipe(AuraCache.debuffs)
-	AuraCache.zealStacks = 0
-	AuraCache.waterShieldStacks = 0
-
-	-- Scan all buffs ONCE and cache their tooltip text + specific stacks we need
-	for i = 0, 31 do
-		local index = GetPlayerBuff(i, "HELPFUL")
-		if index > -1 then
-			-- Cache icon/stacks for buffs we need later (avoids re-looping)
-			local icon, stacks = UnitBuff("player", i)
-			if icon then
-				if icon == "Interface\\Icons\\Spell_Holy_CrusaderStrike" then
-					AuraCache.zealStacks = stacks or 0
-				elseif icon == "Interface\\Icons\\Ability_Shaman_WaterShield" then
-					AuraCache.waterShieldStacks = stacks or 0
-				end
-			end
-
-			BCS_Tooltip:SetPlayerBuff(index)
-			for line = 1, BCS_Tooltip:NumLines() do
-				local text = _G[BCS_Prefix .. "TextLeft" .. line]:GetText()
-				if text then
-					AuraCache.buffs[text] = (AuraCache.buffs[text] or 0) + 1
-				end
-			end
-		end
-	end
-
-	-- Scan debuffs
-	for i = 0, 6 do
-		local index = GetPlayerBuff(i, "HARMFUL")
-		if index > -1 then
-			BCS_Tooltip:SetPlayerBuff(index)
-			for line = 1, BCS_Tooltip:NumLines() do
-				local text = _G[BCS_Prefix .. "TextLeft" .. line]:GetText()
-				if text then
-					AuraCache.debuffs[text] = (AuraCache.debuffs[text] or 0) + 1
-				end
-			end
-		end
-	end
-
-	-- Process buffs using parse cache
-	for text, count in pairs(AuraCache.buffs) do
-		-- Check parse cache first
-		local cached = BuffTextParseCache[text]
-		if cached == nil then
-			-- Not in cache, parse and store result
-			cached = ParseBuffText(text)
-			BuffTextParseCache[text] = cached
-		end
-		-- Apply cached stats (false means no stats found, skip)
-		-- Multiply by count in case multiple buffs have same text
-		if cached then
-			ApplyBuffStats(cached, count)
-		end
-	end
-
-	-- Process debuffs using parse cache
-	for text, count in pairs(AuraCache.debuffs) do
-		-- Check parse cache first
-		local cached = DebuffTextParseCache[text]
-		if cached == nil then
-			-- Not in cache, parse and store result
-			cached = ParseDebuffText(text)
-			DebuffTextParseCache[text] = cached
-		end
-		-- Apply cached stats (false means no stats found, skip)
-		if cached then
-			ApplyDebuffStats(cached, count)
-		end
-	end
-
-	-- Handle Improved Shadowform (requires scanning spellbook)
-	if playerClass == "PRIEST" then
-		for tab = 1, GetNumSpellTabs() do
-			local _, _, offset, numSpells = GetSpellTabInfo(tab)
-			for s = offset + 1, offset + numSpells do
-				local spell = GetSpellName(s, BOOKTYPE_SPELL)
-				if spell == L["Improved Shadowform"] and (AuraCache.buffs[L["Shadowform"]] or 0) > 0 then
-					BCScache["auras"].casting = BCScache["auras"].casting + 15
-					break
-				end
-			end
-		end
-	end
-
-	-- Handle Improved Water Shield (uses cached stacks from main scan)
-	if waterShield and AuraCache.waterShieldStacks > 0 then
-		BCScache["auras"].casting = BCScache["auras"].casting + (AuraCache.waterShieldStacks * waterShield)
-	end
-end
-
--- Run all scans based on dirty flags
-function BCS:RunScans()
-	if BCS.needScanGear then
-		ScanAllGear()
-	end
-	if BCS.needScanTalents then
-		ScanAllTalents()
-	end
-	if BCS.needScanGear then
-		ScanAllGear()
-	end
-	if BCS.needScanAuras then
-		ScanAllAuras()
-	end
-end
-
--- Expose scan functions for external use
-BCS.ScanAllGear = ScanAllGear
-BCS.ScanAllTalents = ScanAllTalents
-BCS.ScanAllAuras = ScanAllAuras
-
--- Helper to check if aura text exists (for compatibility with existing code)
-function BCS:HasAura(searchText, auraType)
-	if not auraType then
-		for text, _ in pairs(AuraCache.buffs) do
-			if strfind(text, searchText) then
-				return true
-			end
-		end
-	else
-		for text, _ in pairs(AuraCache.debuffs) do
-			if strfind(text, searchText) then
-				return true
-			end
-		end
+local function HasWord(text, words)
+	for i = 1, getn(words) do
+		if strfind(text, words[i], 1, true) then return true end
 	end
 	return false
 end
 
--- GetPlayerAura now uses the cached aura text from ScanAllAuras
-function BCS:GetPlayerAura(searchText, auraType)
-	local cache = auraType == "HARMFUL" and AuraCache.debuffs or AuraCache.buffs
-
-	-- Check if we have any cached auras (if not, we need to scan first)
-	local hasCache = false
-	for _ in pairs(cache) do hasCache = true; break end
-	if not hasCache then
-		-- Fallback to direct scan if cache is empty
-		if not auraType then
-			local _, numValues = gsub(searchText, "%(%%d%+?%)", "")
-			if numValues > 0 then
-				local total1, total2 = 0, 0
-				local s, e
-				for i = 0, 31 do
-					local index = GetPlayerBuff(i, "HELPFUL")
-					if index > -1 then
-						BCS_Tooltip:SetPlayerBuff(index)
-						for line = 1, BCS_Tooltip:NumLines() do
-							local text = _G[BCS_Prefix .. "TextLeft" .. line]:GetText()
-							if text then
-								local _s, _e, amount, amount2 = strfind(text, searchText)
-								if amount then
-									total1 = total1 + tonumber(amount)
-									s, e = _s, _e
-								end
-								if amount2 then
-									total2 = total2 + tonumber(amount2)
-									s, e = _s, _e
-								end
-							end
-						end
-					end
-				end
-				total1 = total1 > 0 and total1 or nil
-				total2 = total2 > 0 and total2 or nil
-				return s, e, total1, total2
-			end
-			for i = 0, 31 do
-				local index = GetPlayerBuff(i, "HELPFUL")
-				if index > -1 then
-					BCS_Tooltip:SetPlayerBuff(index)
-					for line = 1, BCS_Tooltip:NumLines() do
-						local text = _G[BCS_Prefix .. "TextLeft" .. line]:GetText()
-						if text then
-							if strfind(text, searchText) then
-								return strfind(text, searchText)
-							end
-						end
-					end
-				end
-			end
-		else
-			for i = 0, 6 do
-				local index = GetPlayerBuff(i, auraType)
-				if index > -1 then
-					BCS_Tooltip:SetPlayerBuff(index)
-					for line = 1, BCS_Tooltip:NumLines() do
-						local text = _G[BCS_Prefix .. "TextLeft" .. line]:GetText()
-						if text then
-							if strfind(text, searchText) then
-								return strfind(text, searchText)
-							end
-						end
-					end
-				end
-			end
-		end
-		return nil
-	end
-
-	-- Use cached aura text
-	local _, numValues = gsub(searchText, "%(%%d%+?%)", "")
-	if numValues > 0 then
-		local total1, total2 = 0, 0
-		local s, e
-		for text, _ in pairs(cache) do
-			local _s, _e, amount, amount2 = strfind(text, searchText)
-			if amount then
-				total1 = total1 + tonumber(amount)
-				s, e = _s, _e
-			end
-			if amount2 then
-				total2 = total2 + tonumber(amount2)
-				s, e = _s, _e
-			end
-		end
-		total1 = total1 > 0 and total1 or nil
-		total2 = total2 > 0 and total2 or nil
-		return s, e, total1, total2
-	end
-
-	for text, _ in pairs(cache) do
-		if strfind(text, searchText) then
-			return strfind(text, searchText)
+-- the first rule that fits. A percentage is no spell power
+local function MatchFirst(rules, text, stats, percentages)
+	for i = 1, getn(rules) do
+		local rule = rules[i]
+		local start, stop, first, second = strfind(text, rule[1])
+		if start and (percentages or string.sub(text, stop + 1, stop + 1) ~= "%") then
+			stats[rule[2]] = tonumber(first)
+			if rule[3] then stats[rule[3]] = tonumber(second) end
+			return
 		end
 	end
-	return nil
 end
 
-function BCS:GetHitRating(hitOnly)
-	-- All scanning now done by ScanAllGear/ScanAllTalents/ScanAllAuras
-	local hit = BCScache["talents"].hit + BCScache["gear"].hit + BCScache["auras"].hit
-	if not hitOnly then
-		hit = hit - BCScache["auras"].hit_debuff
-		if hit < 0 then
-			hit = 0
+local function MatchAnyPower(text, stats)
+	text = string.lower(text)
+	local known = false
+	for i = 1, getn(POWER) do known = known or stats[POWER[i]] end
+	if not known and not HasWord(text, P.NO_POWER) then
+		-- "Fire damage increased by up to 40": one school
+		for i = 1, getn(BCS.SCHOOLS) do
+			local school = BCS.SCHOOLS[i]
+			local start, stop, value = strfind(text, school .. " [%a ]-damage[^%d]-by u?p? ?t?o? ?(%d+)")
+			if not start then start, stop, value = strfind(text, "damage[^%d]-" .. school .. "[^%d]-by u?p? ?t?o? ?(%d+)") end
+			if start then
+				if string.sub(text, stop + 1, stop + 1) ~= "%" then stats[school] = tonumber(value) end
+				known = true
+			end
 		end
-		return hit
-	else
-		return hit
+		if not known then MatchFirst(P.ANY_POWER, text, stats) end
 	end
+	if not HasWord(text, P.NO_POWER) then
+		for i = 1, getn(P.ANY_ATTACK_POWER) do
+			local rule = P.ANY_ATTACK_POWER[i]
+			local start, stop, value = strfind(text, rule[1])
+			if start and string.sub(text, stop + 1, stop + 1) ~= "%" then
+				stats[rule[2]] = tonumber(value)
+				if rule.both then stats.ranged_attack_power = tonumber(value) end
+				break
+			end
+		end
+	end
+	if not stats.spell_crit and not HasWord(text, P.NO_SPELL_CRIT) then
+		MatchFirst(P.ANY_SPELL_CRIT, text, stats, true)
+	end
+end
+
+-- returns true when the text gives something
+local function AddAuraText(name, text, rules, cache, charges)
+	local stats = cache[text]
+	if stats == nil then
+		stats = {}
+		Match(rules, text, stats)
+		if rules == P.BUFFS and not (stats.haste or stats.zeal_haste) then MatchAnyHaste(text, stats) end
+		if rules == P.BUFFS then MatchAnyPower(text, stats) end
+		if not next(stats) then stats = false end
+		cache[text] = stats
+	end
+	if stats then
+		-- some clients show one charge, others the total. Only multiply one charge
+		local one = P.PER_CHARGE[name]
+		if one and charges and charges > 1 and strfind(text, " " .. one .. "%D") then
+			local total = {}
+			for stat, value in pairs(stats) do total[stat] = value * charges end
+			stats = total
+		end
+		Sum(auras, stats)
+		AddSource("auras", name, stats)
+	end
+	return stats and true or false
+end
+
+local function ScanAuras()
+	Clear(auras)
+	Clear(buffTexts)
+	sources.auras = {}
+	local zealStacks, waterShieldStacks = 0, 0
+
+	for index = 1, Client.MAX_BUFFS do
+		ResetTooltip()
+		local exists, icon, stacks, name = Client.ReadBuff(tooltip, index)
+		if not exists then break end
+		if icon == ZEAL or name == "Zeal" then
+			zealStacks = stacks or 0
+		elseif icon == WATER_SHIELD or name == "Water Shield" then
+			waterShieldStacks = stacks or 0
+		end
+		local title, useful = GetLine(1) or name or "?", false
+		for line = 1, tooltip:NumLines() do
+			local text = GetLine(line)
+			if text then
+				buffTexts[text] = (buffTexts[text] or 0) + 1
+				if AddAuraText(title, text, P.BUFFS, parsed, stacks) then useful = true end
+			end
+		end
+		-- a trinket: its "Use:" text says what the buff gives
+		if not useful and useTexts[title] then
+			useful = AddAuraText(title, useTexts[title], P.BUFFS, parsed)
+		end
+		local named = P.NAMED_BUFFS[title]
+		if named and not useful then
+			Sum(auras, named)
+			AddSource("auras", title, named)
+		end
+	end
+
+	for index = 1, Client.MAX_DEBUFFS do
+		ResetTooltip()
+		if not Client.ReadDebuff(tooltip, index) then break end
+		for line = 1, tooltip:NumLines() do
+			local text = GetLine(line)
+			if text then AddAuraText(GetLine(1) or "?", text, P.DEBUFFS, parsedDebuffs) end
+		end
+	end
+
+	-- talents that improve a buff
+	if auras.inner_fire > 0 then
+		local damage = floor(auras.inner_fire * (1 + talents.improved_inner_fire / 100))
+		auras.only_damage = auras.only_damage + damage
+		AddSource("auras", "Inner Fire", { only_damage = damage })
+	end
+	if auras.zeal_haste > 0 then
+		local haste = auras.zeal_haste + talents.vengeful_strikes * zealStacks
+		auras.haste = auras.haste + haste
+		AddSource("auras", "Zeal", { haste = haste })
+	end
+	if shadowform and BCS:FindBuff(P.SHADOWFORM) then
+		auras.casting = auras.casting + 15
+	end
+	-- Improved Water Shield: a part of the mana regeneration talent per globe
+	if playerClass == "SHAMAN" and waterShieldStacks > 0 and talents.casting > 0 then
+		auras.casting = auras.casting + waterShieldStacks * BCS:WaterShieldRank()
+	end
+end
+
+local waterShieldRank
+function BCS:WaterShieldRank()
+	if not waterShieldRank then
+		waterShieldRank = 0
+		ForEachTalentLine(function(text, _, rank)
+			local stats = {}
+			if Match(P.TALENTS, text, stats) and stats.casting then waterShieldRank = rank end
+		end)
+	end
+	return waterShieldRank
+end
+
+-- the first match of a pattern in the texts of your buffs
+function BCS:FindBuff(pattern)
+	for text in pairs(buffTexts) do
+		local start, stop, first, second = strfind(text, pattern)
+		if start then return start, stop, first, second end
+	end
+end
+
+-- 1.14.2 can tell the spell damage itself. Do not trust that blindly: only after
+-- it was exactly the same as what the texts say, once. From then on a difference
+-- is a buff or item the addon can not read.
+local INDEX = { holy = 2, fire = 3, nature = 4, frost = 5, shadow = 6, arcane = 7 }
+local function CompareWithGame()
+	Clear(game)
+	sources.game = {}
+	if not Client.SpellDamage then return end
+	local both, _, _, damage = BCS:GetSpellPower()
+	local difference, all = {}, nil
+	local same, any = true, false
+	for i = 1, getn(BCS.SCHOOLS) do
+		local school = BCS.SCHOOLS[i]
+		local real = Client.SpellDamage(INDEX[school])
+		if not real then return end
+		local read = both + damage + BCS:GetSpellPower(school)
+		if read > 0 then any = true end
+		local missing = real - read
+		if missing ~= 0 then same = false end
+		-- only add what is missing: the game can be a moment later than the buff
+		if missing < 0 then missing = 0 end
+		difference[school] = missing
+		if not all or missing < all then all = missing end
+	end
+	if same and any then BCS.gameTrusted = true end
+	if same or not BCS.gameTrusted then return end
+	game.only_damage = all
+	for school, missing in pairs(difference) do game[school] = missing - all end
+	local stats = {}
+	for stat, value in pairs(game) do if value ~= 0 then stats[stat] = value end end
+	AddSource("game", L.FROM_GAME, stats)
+end
+
+-- Read again whatever changed since the last time. Talents go first: other
+-- parts use them.
+function BCS:RunScans()
+	if BCS.needScanTalents then
+		waterShieldRank = nil
+		ScanTalents()
+		BCS.needScanAuras = true
+	end
+	if BCS.needScanGear then
+		ScanGear()
+	end
+	if BCS.needScanAuras then
+		ScanAuras()
+	end
+	BCS.needScanTalents, BCS.needScanGear, BCS.needScanAuras = false, false, false
+	CompareWithGame()
+	BCS.meleeCrit = nil
+end
+
+-- For other addons and WeakAuras: haste right now, also while the character
+-- window is closed. Safe to call every frame.
+--   BCS:CurrentHaste()          spells
+--   BCS:CurrentHaste("attack")  attacks
+--   BCS:CurrentHaste("arcane")  spells of a school, or "best"
+local answers, answeredAt, readAt = {}, -1, -1
+function BCS:CurrentHaste(kind)
+	kind = kind or "spell"
+	local now = GetTime()
+	-- texts can load late: read again each second for a while after a change
+	if now - readAt >= 1 then
+		if now - (BCS.gearChanged or 0) < 12 then BCS.needScanGear, BCS.needScanTalents = true, true end
+		if now - (BCS.auraChanged or 0) < 4 then BCS.needScanAuras = true end
+	end
+	local changed = BCS.needScanGear or BCS.needScanTalents or BCS.needScanAuras
+	if now - answeredAt >= 0.1 then
+		if changed then
+			BCS:RunScans()
+			readAt = now
+		end
+		for key in pairs(answers) do answers[key] = nil end
+		answeredAt = now
+	end
+	if not answers[kind] then
+		local attack, spell = BCS:GetHaste()
+		if kind == "attack" then
+			answers[kind] = attack
+		elseif kind == "best" then
+			answers[kind] = BCS:GetBestSchool("haste")
+		elseif kind == "spell" then
+			answers[kind] = spell
+		else
+			answers[kind] = BCS:GetSchoolTotal("haste", kind)
+		end
+	end
+	return answers[kind]
+end
+
+-- for /bcs report: every text on the character, and whether a rule used it
+function BCS:ForEachText(fn)
+	for slot = 1, 19 do
+		local link = GetInventoryItemLink("player", slot)
+		if link then
+			ResetTooltip()
+			Client.ReadItem(tooltip, slot, link)
+			for line = 1, tooltip:NumLines() do
+				local text = GetLine(line)
+				if text then
+					local known = Match(P.GEAR, text, {}) or (strfind(text, P.SET_ACTIVE) and Match(P.SETS, text, {}))
+					fn("Gear", GetLine(1), line, text, known and true or false)
+				end
+			end
+		end
+	end
+	local lastName, line
+	ForEachTalentLine(function(text, name, rank)
+		line = name == lastName and line + 1 or 1
+		lastName = name
+		fn("Talents", name .. " (" .. rank .. ")", line, text, Match(P.TALENTS, text, {}))
+	end)
+	for kind, read in pairs({ Buffs = Client.ReadBuff, Debuffs = Client.ReadDebuff }) do
+		for index = 1, 40 do
+			ResetTooltip()
+			if not read(tooltip, index) then break end
+			for i = 1, tooltip:NumLines() do
+				local text = GetLine(i)
+				if text then fn(kind, GetLine(1), i, text, Match(kind == "Buffs" and P.BUFFS or P.DEBUFFS, text, {})) end
+			end
+		end
+	end
+end
+
+-- calculations -----------------------------------------------------------------------------
+
+function BCS:GetHitRating(hitOnly)
+	local hit = talents.hit + gear.hit + auras.hit
+	-- Surefooted gives more hit with two weapons
+	if talents.dual_hit > 0 and Client.HasOffhandWeapon() then
+		hit = hit + talents.dual_hit
+	end
+	if hitOnly then return hit end
+	return math.max(0, hit - auras.hit_debuff)
+end
+
+-- only for the weapon in the left hand (Dual Wield Specialization)
+function BCS:GetOffhandHitBonus()
+	return talents.offhand_hit
 end
 
 function BCS:GetRangedHitRating()
-	-- All scanning now done by ScanAllGear
-	local ranged_hit = BCS:GetHitRating(true) + BCScache["gear"].ranged_hit - BCScache["auras"].hit_debuff
-	if ranged_hit < 0 then
-		ranged_hit = 0
-	end
-	return ranged_hit
+	local hit = BCS:GetHitRating(true) - talents.melee_only_hit + gear.ranged_hit + talents.ranged_hit - auras.hit_debuff
+	return math.max(0, hit)
 end
 
 function BCS:GetSpellHitRating()
-	-- All scanning now done by ScanAllGear/ScanAllTalents/ScanAllAuras
-	local hit = BCScache["gear"].spell_hit + BCScache["talents"].spell_hit + BCScache["auras"].spell_hit
-	local hit_fire = BCScache["talents"].spell_hit_fire
-	local hit_frost = BCScache["talents"].spell_hit_frost
-	local hit_arcane = BCScache["talents"].spell_hit_arcane
-	local hit_shadow = BCScache["talents"].spell_hit_shadow
-	local hit_holy = BCScache["talents"].spell_hit_holy
-	return hit, hit_fire, hit_frost, hit_arcane, hit_shadow, hit_holy
+	return gear.spell_hit + talents.spell_hit + auras.spell_hit,
+		talents.spell_hit_fire, talents.spell_hit_frost, talents.spell_hit_arcane, talents.spell_hit_shadow, talents.spell_hit_holy
 end
 
 function BCS:GetCritChance()
-	local crit = 0
-	-- Spellbook
-	for tab = 1, GetNumSpellTabs() do
-		local _, _, offset, numSpells = GetSpellTabInfo(tab)
-		for spell = 1, numSpells do
-			local currentPage = ceil(spell / SPELLS_PER_PAGE)
-			local SpellID = spell + offset + (SPELLS_PER_PAGE * (currentPage - 1))
-			BCS_Tooltip:SetSpell(SpellID, BOOKTYPE_SPELL)
-			for line = 1, BCS_Tooltip:NumLines() do
-				local left = _G[BCS_Prefix .. "TextLeft" .. line]
-				local text = left:GetText()
-				if text then
-					local _, _, value = strfind(text, L["([%d.]+)%% chance to crit"])
-					if value then
-						crit = crit + tonumber(value)
-						break
-					end
-				end
-			end
-		end
-	end
-
-	return crit
+	if not BCS.meleeCrit then BCS.meleeCrit = Client.MeleeCrit(GetLines) end
+	return BCS.meleeCrit
 end
 
+-- values from vmangos core: agility for 1% crit at level 1 and 60, and the base
+local RANGED_CRIT = {
+	MAGE = { 12.9, 20, 3.2 }, ROGUE = { 2.2, 29, 0 }, HUNTER = { 3.5, 53, 0 },
+	PRIEST = { 11, 20, 3 }, WARLOCK = { 8.4, 20, 2 }, WARRIOR = { 3.9, 20, 0 },
+}
 function BCS:GetRangedCritChance()
-	-- All scanning now done by ScanAllGear/ScanAllTalents/ScanAllAuras
-	-- values from vmangos core
-	local crit = 0
+	local known = Client.RangedCrit()
+	if known then return known end
+	local class = RANGED_CRIT[playerClass]
+	if not class then return 0 end
+	local level = UnitLevel("player")
 	local _, agility = UnitStat("player", 2)
-	local vallvl1 = 0
-	local vallvl60 = 0
-	local classrate = 0
+	local rate = class[1] * (60 - level) / 59 + class[2] * (level - 1) / 59
+	local crit = agility / rate + class[3] + gear.ranged_crit + talents.ranged_crit + auras.ranged_crit
+	-- weapon skill
+	local difference = BCS:GetRangedWeaponSkill() - level * 5
+	crit = crit + difference * (difference >= 0 and 0.04 or 0.2)
+	return math.max(0, crit)
+end
 
-	if playerClass == "MAGE" then
-		vallvl1 = 12.9
-		vallvl60 = 20
-	elseif playerClass == "ROGUE" then
-		vallvl1 = 2.2
-		vallvl60 = 29
-	elseif playerClass == "HUNTER" then
-		vallvl1 = 3.5
-		vallvl60 = 53
-	elseif playerClass == "PRIEST" then
-		vallvl1 = 11
-		vallvl60 = 20
-	elseif playerClass == "WARLOCK" then
-		vallvl1 = 8.4
-		vallvl60 = 20
-	elseif playerClass == "WARRIOR" then
-		vallvl1 = 3.9
-		vallvl60 = 20
-	else
-		return crit
+-- values from vmangos core
+local SPELL_CRIT = {
+	MAGE = { 3.7, 14.77, .65 }, WARLOCK = { 3.18, 11.30, .82 }, PRIEST = { 2.97, 10.03, .82 },
+	DRUID = { 3.33, 12.41, .79 }, SHAMAN = { 3.54, 11.51, .8 }, PALADIN = { 3.7, 14.77, .65 },
+}
+function BCS:GetSpellCritChance()
+	local crit = talents.spell_crit + gear.spell_crit + auras.spell_crit
+	local class = SPELL_CRIT[playerClass]
+	if class then
+		local _, intellect = UnitStat("player", 4)
+		crit = crit + class[1] + intellect / (class[2] + class[3] * UnitLevel("player"))
 	end
-
-	classrate = vallvl1 * (60 - UnitLevel("player")) / 59 + vallvl60 * (UnitLevel("player") - 1) / 59
-	crit = agility / classrate
-
-	if playerClass == "MAGE" then
-		crit = crit + 3.2
-	elseif playerClass == "PRIEST" then
-		crit = crit + 3
-	elseif playerClass == "WARLOCK" then
-		crit = crit + 2
-	end
-
-	crit = crit + BCScache["gear"].ranged_crit + BCScache["talents"].ranged_crit + BCScache["auras"].ranged_crit
-
 	return crit
 end
 
-function BCS:GetSpellCritChance()
-	-- All scanning now done by ScanAllGear/ScanAllTalents/ScanAllAuras
-	local spellCrit = 0
-	local _, intellect = UnitStat("player", 4)
-
-	-- values from vmangos core
-	local playerLevel = UnitLevel("player")
-	if playerClass == "MAGE" then
-		spellCrit = 3.7 + intellect / (14.77 + .65 * playerLevel)
-	elseif playerClass == "WARLOCK" then
-		spellCrit = 3.18 + intellect / (11.30 + .82 * playerLevel)
-	elseif playerClass == "PRIEST" then
-		spellCrit = 2.97 + intellect / (10.03 + .82 * playerLevel)
-	elseif playerClass == "DRUID" then
-		spellCrit = 3.33 + intellect / (12.41 + .79 * playerLevel)
-	elseif playerClass == "SHAMAN" then
-		spellCrit = 3.54 + intellect / (11.51 + .8 * playerLevel)
-	elseif playerClass == "PALADIN" then
-		spellCrit = 3.7 + intellect / (14.77 + .65 * playerLevel)
-	end
-
-	spellCrit = spellCrit + BCScache["talents"].spell_crit + BCScache["gear"].spell_crit + BCScache["auras"].spell_crit
-
-	return spellCrit
-end
-
+-- up to six groups of spells per class, SetSpellCritChance shows them
+local SPELL_CRIT_GROUPS = {
+	PALADIN = { "paladin_holy_light", "paladin_flash", "paladin_shock" },
+	DRUID = { "druid_moonfire", "druid_regrowth" },
+	WARLOCK = { "warlock_destruction_spells", "warlock_searing_pain", "warlock_fire_spells" },
+	MAGE = { "mage_arcane_spells", "mage_fire_spells", "mage_fireblast", "mage_scorch", "mage_flamestrike", "mage_shatter" },
+	PRIEST = { "priest_holy_spells", "priest_discipline_spells", "priest_offensive_spells", "priest_prayer" },
+	SHAMAN = { "shaman_lightning_bolt", "shaman_chain_lightning", "shaman_lightning_shield", "shaman_firefrost_spells",
+		"shaman_healing_spells", "shaman_instant_spells" },
+}
 function BCS:GetSpellCritFromClass(class)
-	-- All scanning now done by ScanAllTalents/ScanAllAuras
-	if not class then
-		return 0, 0, 0, 0, 0, 0
+	local groups = SPELL_CRIT_GROUPS[class or ""] or {}
+	local function Get(i)
+		local name = groups[i]
+		return name and talents[name] + gear[name] + auras[name] or 0
 	end
-
-	if class == "PALADIN" then
-		return TalentCache.paladin_holy_light,
-			TalentCache.paladin_flash,
-			TalentCache.paladin_shock, 0, 0, 0
-
-	elseif class == "DRUID" then
-		return TalentCache.druid_moonfire,
-			TalentCache.druid_regrowth, 0, 0, 0, 0
-	elseif class == "WARLOCK" then
-		local fireSpells = BCScache["auras"].warlock_fire_spells + TalentCache.warlock_fire_spells
-		return TalentCache.warlock_destruction_spells,
-			TalentCache.warlock_searing_pain,
-			fireSpells, 0, 0, 0
-
-	elseif class == "MAGE" then
-		local fireSpells = BCScache["auras"].mage_fire_spells + TalentCache.mage_fire_spells
-		local fireBlast = BCScache["auras"].mage_fireblast + TalentCache.mage_fireblast
-		local scorch = BCScache["auras"].mage_scorch + TalentCache.mage_scorch
-		local flamestrike = BCScache["auras"].mage_flamestrike + TalentCache.mage_flamestrike
-		return TalentCache.mage_arcane_spells,
-			fireSpells,
-			fireBlast,
-			scorch,
-			flamestrike,
-			TalentCache.mage_shatter
-
-	elseif class == "PRIEST" then
-		local holySpells = TalentCache.priest_holy_spells + BCScache["gear"].priest_holy_spells
-		return holySpells,
-			TalentCache.priest_discipline_spells,
-			TalentCache.priest_offensive_spells,
-			BCScache["gear"].priest_prayer, 0, 0
-
-	elseif class == "SHAMAN" then
-		local lightningBolt = BCScache["auras"].shaman_lightning_bolt + TalentCache.shaman_lightning_bolt
-		local chainLightning = BCScache["auras"].shaman_chain_lightning + TalentCache.shaman_chain_lightning
-		local fireFrost = BCScache["auras"].shaman_firefrost_spells + TalentCache.shaman_firefrost_spells
-		return lightningBolt, chainLightning,
-			TalentCache.shaman_lightning_shield,
-			fireFrost,
-			TalentCache.shaman_healing_spells, 0
-
-	else
-		return 0, 0, 0, 0, 0, 0
-	end
+	return Get(1), Get(2), Get(3), Get(4), Get(5), Get(6)
 end
 
+local SCHOOLS = BCS.SCHOOLS
 function BCS:GetSpellPower(school)
-	-- All scanning now done by ScanAllGear/ScanAllTalents/ScanAllAuras
 	if school then
-		local key = strlower(school)
-		return BCScache["gear"][key] + BCScache["auras"][key]
-	else
-		-- Calculate talent bonus from spirit if applicable
-		local talentDamageAndHealing = 0
-		if spiritualGuidance then
-			local _, spirit = UnitStat("player", 5)
-			talentDamageAndHealing = floor((spiritualGuidance / 100) * spirit)
-		end
-
-		local damageAndHealing = BCScache["gear"].damage_and_healing + talentDamageAndHealing + BCScache["auras"].damage_and_healing
-		local damageOnly = BCScache["auras"].only_damage + BCScache["gear"].only_damage
-
-		-- Find highest school-specific power
-		local secondaryPower = 0
-		local secondaryPowerName = ""
-		local arcane = BCScache["gear"].arcane + BCScache["auras"].arcane
-		local fire = BCScache["gear"].fire + BCScache["auras"].fire
-		local frost = BCScache["gear"].frost + BCScache["auras"].frost
-		local nature = BCScache["gear"].nature + BCScache["auras"].nature
-		local shadow = BCScache["gear"].shadow + BCScache["auras"].shadow
-		local holy = BCScache["gear"].holy + BCScache["auras"].holy
-
-		if arcane > secondaryPower then
-			secondaryPower = arcane
-			secondaryPowerName = L.SPELL_SCHOOL_ARCANE
-		end
-		if fire > secondaryPower then
-			secondaryPower = fire
-			secondaryPowerName = L.SPELL_SCHOOL_FIRE
-		end
-		if frost > secondaryPower then
-			secondaryPower = frost
-			secondaryPowerName = L.SPELL_SCHOOL_FROST
-		end
-		if holy > secondaryPower then
-			secondaryPower = holy
-			secondaryPowerName = L.SPELL_SCHOOL_HOLY
-		end
-		if nature > secondaryPower then
-			secondaryPower = nature
-			secondaryPowerName = L.SPELL_SCHOOL_NATURE
-		end
-		if shadow > secondaryPower then
-			secondaryPower = shadow
-			secondaryPowerName = L.SPELL_SCHOOL_SHADOW
-		end
-
-		return damageAndHealing, secondaryPower, secondaryPowerName, damageOnly
+		school = string.lower(school)
+		return gear[school] + auras[school] + game[school]
 	end
+	local _, spirit = UnitStat("player", 5)
+	local fromSpirit = floor(talents.spiritual_guidance / 100 * spirit)
+	local both = gear.damage_and_healing + auras.damage_and_healing + fromSpirit
+	-- the best school
+	local best, bestName = 0, ""
+	for i = 1, getn(SCHOOLS) do
+		local power = gear[SCHOOLS[i]] + auras[SCHOOLS[i]] + game[SCHOOLS[i]]
+		if power > best then
+			best, bestName = power, L["SPELL_SCHOOL_" .. string.upper(SCHOOLS[i])]
+		end
+	end
+	return both, best, bestName, auras.only_damage + gear.only_damage + game.only_damage, fromSpirit
 end
 
--- This is stuff that gives ONLY healing, we count stuff that gives both damage and healing in GetSpellPower
+-- only healing, GetSpellPower has what gives both
 function BCS:GetHealingPower()
-	-- All scanning now done by ScanAllGear/ScanAllTalents/ScanAllAuras
-	local treebonus = nil
-
-	-- Check for Tree of Life aura
-	local found = BCS:GetPlayerAura(L["Tree of Life Form"]) and BCS:GetPlayerAura(L["Tree of Life Aura"])
-	if found then
+	local tree
+	if BCS:FindBuff(P.TREE_FORM) and BCS:FindBuff(P.TREE_AURA) then
 		local _, spirit = UnitStat("player", 5)
-		treebonus = spirit * 0.2
+		tree = spirit * 0.2
 	end
-
-	-- Calculate talent healing from Ironclad if applicable
-	local talentHealing = 0
-	if ironClad then
+	local fromArmor = 0
+	if talents.ironclad > 0 then
 		local base = UnitArmor("player")
 		local _, agility = UnitStat("player", 2)
-		local armorFromGear = base - (agility * 2)
-		if toughness then
-			armorFromGear = armorFromGear / (1 + toughness / 100)
-		end
-		talentHealing = floor((ironClad / 100) * armorFromGear)
+		fromArmor = floor(talents.ironclad / 100 * (base - agility * 2) / (1 + talents.toughness / 100))
 	end
-
-	local healPower = BCScache["gear"].healing + BCScache["auras"].healing + talentHealing
-
-	return healPower, treebonus, talentHealing
+	return gear.healing + auras.healing + fromArmor, tree, fromArmor
 end
 
+-- spirit regeneration per 2 seconds: spirit / a + b
+local SPIRIT = {
+	DRUID = { 5, 15 }, HUNTER = { 5, 15 }, PALADIN = { 5, 15 }, WARLOCK = { 5, 15 },
+	SHAMAN = { 5, 17 }, MAGE = { 4, 12.5 }, PRIEST = { 4, 12.5 },
+}
 function BCS:GetManaRegen()
-	-- All scanning now done by ScanAllGear/ScanAllTalents/ScanAllAuras
-	local _, spirit = UnitStat("player", 5)
 	local base = 0
-
-	if playerClass == "DRUID" then
-		base = (spirit / 5 + 15)
-	elseif playerClass == "HUNTER" then
-		base = (spirit / 5 + 15)
-	elseif playerClass == "MAGE" then
-		base = (spirit / 4 + 12.5)
-	elseif playerClass == "PALADIN" then
-		base = (spirit / 5 + 15)
-	elseif playerClass == "PRIEST" then
-		base = (spirit / 4 + 12.5)
-	elseif playerClass == "SHAMAN" then
-		base = (spirit / 5 + 17)
-	elseif playerClass == "WARLOCK" then
-		base = (spirit / 5 + 15)
+	local class = SPIRIT[playerClass]
+	if class then
+		local _, spirit = UnitStat("player", 5)
+		base = (spirit / class[1] + class[2]) * (1 + auras.spirit_regen / 100)
 	end
-
-	-- Check for Innervate (modifies base)
-	local _, _, value, castingFromAura = BCS:GetPlayerAura(L["Mana regeneration increased by (%d+)%%.  (%d+)%% Mana regeneration may continue while casting."])
-	if value then
-		base = base + (base * (tonumber(value) / 100))
-	end
-
-	local casting = BCScache["auras"].casting + BCScache["talents"].casting + BCScache["gear"].casting
-	local mp5 = BCScache["auras"].mp5 + BCScache["gear"].mp5
-
-	-- Human racial
+	local casting = auras.casting + talents.casting + gear.casting
 	local _, race = UnitRace("player")
-	if race == "Human" then
-		casting = casting + 5
-	end
-	if casting > 100 then
-		casting = 100
-	end
-
-	return base, casting, mp5
+	if race == "Human" then casting = casting + 5 end
+	return base, math.min(casting, 100), auras.mp5 + gear.mp5
 end
 
---Weapon Skill code adapted from https://github.com/pepopo978/BetterCharacterStats
-function BCS:GetWeaponSkill(skillName)
-	-- loop through skills
-	local skillIndex = 1
-	while true do
-		local name, _, _, skillRank, _, skillModifier = GetSkillLineInfo(skillIndex)
-		if not name then
-			return 0
-		end
-
-		if name == skillName then
-			return skillRank + skillModifier
-		end
-
-		skillIndex = skillIndex + 1
-	end
-end
-
-function BCS:GetWeaponSkillForWeaponType(weaponType)
-	if weaponType == "Daggers" then
-		return BCS:GetWeaponSkill("Daggers")
-	elseif weaponType == "One-Handed Swords" then
-		return BCS:GetWeaponSkill("Swords")
-	elseif weaponType == "Two-Handed Swords" then
-		return BCS:GetWeaponSkill("Two-Handed Swords")
-	elseif weaponType == "One-Handed Axes" then
-		return BCS:GetWeaponSkill("Axes")
-	elseif weaponType == "Two-Handed Axes" then
-		return BCS:GetWeaponSkill("Two-Handed Axes")
-	elseif weaponType == "One-Handed Maces" then
-		return BCS:GetWeaponSkill("Maces")
-	elseif weaponType == "Two-Handed Maces" then
-		return BCS:GetWeaponSkill("Two-Handed Maces")
-	elseif weaponType == "Staves" then
-		return BCS:GetWeaponSkill("Staves")
-	elseif weaponType == "Polearms" then
-		return BCS:GetWeaponSkill("Polearms")
-	elseif weaponType == "Fist Weapons" then
-		return BCS:GetWeaponSkill("Unarmed")
-	elseif weaponType == "Bows" then
-		return BCS:GetWeaponSkill("Bows")
-	elseif weaponType == "Crossbows" then
-		return BCS:GetWeaponSkill("Crossbows")
-	elseif weaponType == "Guns" then
-		return BCS:GetWeaponSkill("Guns")
-	elseif weaponType == "Thrown" then
-		return BCS:GetWeaponSkill("Thrown")
-	elseif weaponType == "Wands" then
-		return BCS:GetWeaponSkill("Wands")
-	end
-	-- no weapon equipped
-	return BCS:GetWeaponSkill("Unarmed")
-end
-
-function BCS:GetItemTypeForSlot(slot)
-	local _, _, id = string.find(GetInventoryItemLink("player", GetInventorySlotInfo(slot)) or "", "(item:%d+:%d+:%d+:%d+)")
-	if not id then
-		return
-	end
-
-	local _, _, _, _, _, itemType = GetItemInfo(id)
-
-	return itemType
-end
-
+-- weapon skill, from the game. Feral forms count as well
 function BCS:GetMHWeaponSkill()
-	if not BCS.needScanSkills then
-		return BCScache["skills"].mh
-	end
-	local itemType = BCS:GetItemTypeForSlot("MainHandSlot")
-	BCScache["skills"].mh = BCS:GetWeaponSkillForWeaponType(itemType)
-
-	return BCScache["skills"].mh
+	local base, bonus = UnitAttackBothHands("player")
+	return base + bonus
 end
 
 function BCS:GetOHWeaponSkill()
-	if not BCS.needScanSkills then
-		return BCScache["skills"].oh
-	end
-
-	local itemType = BCS:GetItemTypeForSlot("SecondaryHandSlot")
-	BCScache["skills"].oh = BCS:GetWeaponSkillForWeaponType(itemType)
-
-	return BCScache["skills"].oh
+	local _, _, base, bonus = UnitAttackBothHands("player")
+	return base + bonus
 end
 
 function BCS:GetRangedWeaponSkill()
-	if not BCS.needScanSkills then
-		return BCScache["skills"].ranged
-	end
-
-	local itemType = BCS:GetItemTypeForSlot("RangedSlot")
-	BCScache["skills"].ranged = BCS:GetWeaponSkillForWeaponType(itemType)
-
-	return BCScache["skills"].ranged
+	local base, bonus = UnitRangedAttack("player")
+	return base + bonus
 end
 
 --https://us.forums.blizzard.com/en/wow/t/block-value-formula/283718/18
 function BCS:GetBlockValue()
-	local blockValue = 0
 	local _, strength = UnitStat("player", 1)
-
-	-- Use cached talent values instead of re-scanning
-	local mod = BCScache["talents"].block_mod
-
-	-- Gear (still scanned here as block value isn't in the gear cache)
-	for slot = 1, 19 do
-		if BCS_Tooltip:SetInventoryItem("player", slot) then
-			local _, _, eqItemLink = strfind(GetInventoryItemLink("player", slot), "(item:%d+:%d+:%d+:%d+)")
-			if eqItemLink then
-				BCS_Tooltip:ClearLines()
-				BCS_Tooltip:SetHyperlink(eqItemLink)
-			end
-			for line = 1, BCS_Tooltip:NumLines() do
-				local left = _G[BCS_Prefix .. "TextLeft" .. line]
-				local text = left:GetText()
-				if text then
-					local _, _, value = strfind(text, L["(%d+) Block"])
-					if value then
-						blockValue = blockValue + tonumber(value)
-					end
-					_, _, value = strfind(text, L["Equip: Increases the block value of your shield by (%d+)."])
-					if value then
-						blockValue = blockValue + tonumber(value)
-					end
-					_, _, value = strfind(text, L["Block Value %+(%d+)"])
-					if value then
-						blockValue = blockValue + tonumber(value)
-					end
-				end
-			end
-		end
+	local bonus = talents.block_mod
+	if talents.enhancing_totems > 0 and BCS:FindBuff(P.STONESKIN) then
+		bonus = bonus + talents.enhancing_totems
 	end
-
-	-- Buffs
-	--Glyph of Deflection
-	local _, _, value = BCS:GetPlayerAura(L["Block value increased by (%d+)"])
-	if value then
-		blockValue = blockValue + tonumber(value)
-	end
-	-- Stoneskin Totem (talented via Enhancing Totems)
-	if BCScache["talents"].enhancing_totems > 0 and BCS:GetPlayerAura(L["^Stoneskin$"]) then
-		mod = mod + BCScache["talents"].enhancing_totems
-	end
-
-	mod = mod / 100
-	blockValue = blockValue + (strength / 20 - 1)
-	blockValue = floor(blockValue + blockValue * mod)
-
-	if blockValue < 0 then
-		blockValue = 0
-	end
-
-	return blockValue
+	local value = gear.block + auras.block + strength / 20 - 1
+	return math.max(0, floor(value * (1 + bonus / 100)))
 end
 
+-- Haste multiplies: 33% and 8% together give 1.33 * 1.08 = 43.6%.
+-- Returns haste for attacks and haste for spells.
 function BCS:GetHaste()
-	-- All scanning now done by ScanAllGear/ScanAllTalents/ScanAllAuras
+	local attack, spell = 1, 1
 	local _, race = UnitRace("player")
-	local haste = race == "NightElf" and 1 or 0
-
-	haste = haste + BCScache["gear"].haste + BCScache["auras"].haste + BCScache["talents"].haste
-	local spellHaste = BCScache["gear"].spell_haste + BCScache["auras"].spell_haste + BCScache["talents"].spell_haste
-
-	return haste, spellHaste
+	if race == "NightElf" then attack, spell = 1.01, 1.01 end
+	BCS:ForEachSource({ "haste", "attack_haste" }, function(_, value) attack = attack * (1 + value / 100) end)
+	BCS:ForEachSource({ "haste", "spell_haste" }, function(_, value) spell = spell * (1 + value / 100) end)
+	return (attack - 1) * 100, (spell - 1) * 100
 end
 
+-- What only works for the spells of one school: the names of the stats.
+-- Used the same way for hit, crit and haste.
+local SCHOOL_CRIT = {
+	MAGE = { arcane = { "mage_arcane_spells" }, fire = { "mage_fire_spells" } },
+	PRIEST = { holy = { "priest_holy_spells" }, shadow = { "priest_offensive_spells" } },
+	WARLOCK = { fire = { "warlock_destruction_spells", "warlock_fire_spells" }, shadow = { "warlock_destruction_spells" } },
+	SHAMAN = { nature = { "shaman_lightning_bolt" }, fire = { "shaman_firefrost_spells" }, frost = { "shaman_firefrost_spells" } },
+	PALADIN = { holy = { "paladin_holy_light" } },
+}
+local NONE = {}
+function BCS:GetSchoolStats(kind, school)
+	if kind == "crit" then return (SCHOOL_CRIT[playerClass] or NONE)[school] or NONE end
+	return { (kind == "hit" and "spell_hit_" or "spell_haste_") .. school }
+end
+
+-- hit, crit or haste for the spells of a school
+function BCS:GetSchoolTotal(kind, school)
+	local names = BCS:GetSchoolStats(kind, school)
+	local bonus = 0
+	for i = 1, getn(names) do bonus = bonus + gear[names[i]] + talents[names[i]] + auras[names[i]] end
+	if kind == "hit" then return (BCS:GetSpellHitRating()) + bonus end
+	if kind == "crit" then return math.min(100, BCS:GetSpellCritChance() + bonus) end
+	local _, spell = BCS:GetHaste()
+	return ((1 + spell / 100) * (1 + bonus / 100) - 1) * 100
+end
+
+function BCS:GetBestSchool(kind)
+	local best = 0
+	for i = 1, getn(SCHOOLS) do best = math.max(best, BCS:GetSchoolTotal(kind, SCHOOLS[i])) end
+	return best
+end
+
+-- returns the total, and the part that only works for melee
 function BCS:GetArmorPen()
-	-- All scanning now done by ScanAllGear/ScanAllTalents/ScanAllAuras
-	-- Handle Master of Arms (requires checking weapon type)
-	local talentArmorPen = 0
-	if masterOfArms then
-		local _, _, itemID = strfind(GetInventoryItemLink("player", 16) or "", "item:(%d+)")
-		if itemID then
-			local itemName, itemLink, itemQuality, itemMinLevel, itemType, itemSubType = GetItemInfo(itemID)
-			if itemSubType and (itemSubType == L["One-Handed Maces"] or itemSubType == L["Two-Handed Maces"]) then
-				talentArmorPen = masterOfArms
-			end
+	local fromTalent = 0
+	if talents.master_of_arms > 0 then
+		local subType = Client.ItemSubType(16)
+		if subType == "One-Handed Maces" or subType == "Two-Handed Maces" then
+			fromTalent = floor(talents.master_of_arms * UnitLevel("player"))
 		end
 	end
-
-	return BCScache["gear"].armor_pen + BCScache["auras"].armor_pen + talentArmorPen, talentArmorPen
+	return gear.armor_pen + auras.armor_pen + talents.armor_pen + fromTalent, fromTalent
 end
 
 function BCS:GetSpellPen()
-	-- All scanning now done by ScanAllGear
-	return BCScache["gear"].spell_pen
+	return gear.spell_pen + talents.spell_pen
 end
-
-function BCS:GetHPRegen()
-	-- "Regenerate (%d+) health every 5 sec."
-	-- "Increases your movement speed by 15% and restores 60 Health per 5 sec. Half of this effect is granted to allies within 30 yards."
-	-- "Equip: Restores 16 health per 5 sec."
-	-- "Set: Restores 8 health per 5 sec."
-end
-

@@ -1,20 +1,94 @@
-# BetterCharacterStats for Turtle WoW
-This addon shows your character stats that are not present in default UI.<br>
-This version is designed specifically for TurtleWoW and its custom changes.
-## Features
- - Base stats: strength, agility, stamina, intellect, spirit, armor
- - Melee/Ranged: weapon skill, damage, attack speed, attack power, hit, crit
- - Spells: spell power, spell hit, crit, healing power, mana regeneration
- - Schools: your spell power for each school of magic
- - Defenses: armor, defense skill, dodge, parry, block, avoidance
-## Preview
-![preview1](https://github.com/user-attachments/assets/d342aed0-812c-40f9-a4d4-9b33eb48caa3)
+# BetterCharacterStats
 
-## Installation
-1. Click Code -> Download ZIP
-2. Extract ZIP file into your Interface/AddOnns folder, remove ``-main``
-3. Restart the game
- 
-## Thanks to original author and all contributors
-Moh, Bennylava, Lexie, Spit, Pepopo
+BetterCharacterStats shows the stats that matter for your role, in the character window you already know. Hover over a stat to see where every point comes from. One folder runs on the 1.12.1 and the 1.14.2 client.
 
+![The character window of a mage and a druid](images/sheet.png)
+
+*The pictures on this page are drawn from the addon with sample characters. In the game it uses the original artwork.*
+
+## Changes in this fork
+
+### Six stats for every role
+
+The left side stays as it was. The right side shows what your role needs.
+
+![The six roles](images/roles.png)
+
+- The addon finds your role by your talents. Change your talents and the stats change with you.
+- Do you tank with other talents? Type `/bcs role tank`. It remembers this per character.
+
+### See your trinkets work
+
+![Spell power before and while a trinket is active](images/buffs.png)
+
+- A stat turns green while a trinket or proc raises it.
+- Active buffs come first in the list, then your gear from high to low.
+- Trinkets with charges, such as Zandalarian Hero Charm, count every charge.
+
+### All stats at once
+
+![The panel with all stats](images/panel.png)
+
+- Type `/bcs all` for a panel next to the character window. It is off by default.
+- Click a title to open or close a group.
+
+### Everything else
+
+- **Against a boss:** hit, crit, dodge and defense also show what you need or what is left against a level 63 boss.
+- **Schools:** spell hit, crit and haste show all spells first, and your best school between brackets.
+- **Haste:** every bonus multiplies, like in the game.
+- **More talents and buffs:** Arcane Impact, Mental Strength, Malice, Serrated Blades, Dual Wield Specialization and many more.
+- **Less work for your game:** gear is read once per change, and nothing is read while the window is closed.
+- **1.14.2:** the same stats, without extra mods.
+
+See the [changelog](CHANGELOG.md) for the full list.
+
+## What it does
+
+| Role | The six stats |
+|---|---|
+| Tank | Defense, dodge, parry, block, avoidance, hit |
+| Bear and cat | Attack power, hit, crit, haste, dodge, defense |
+| Melee | Attack power, damage, hit, crit, haste, weapon skill |
+| Ranged | Attack power, damage, hit, crit, attack speed, mana regeneration |
+| Caster | Spell power, best school, hit, crit, haste, mana regeneration |
+| Healer | Healing, spell power, crit, haste, mana regeneration, regeneration while casting |
+
+## Works with
+
+Nothing is required.
+
+- **WeakAuras on 1.14.2:** [this text](docs/haste-weakaura.txt) shows your haste and spell power on your screen. Copy it and import it in WeakAuras.
+- **pfUI:** the panel takes over its look.
+- **Other addons:** ask for your haste with `BCS:CurrentHaste()`, or put `"attack"`, `"arcane"` or another school between the brackets.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `/bcs` | List all commands |
+| `/bcs role` | Show your role |
+| `/bcs role <name>` | Pick a role: tank, feral, melee, ranged, caster or healer |
+| `/bcs role auto` | Find the role by your talents again |
+| `/bcs all` | Panel with all stats on or off |
+| `/bcs report` | A text to copy when a stat is wrong |
+| `/bcs rules <name>` | Boss formulas: turtle, classic or auto |
+
+## Good to know
+
+- Is a stat wrong or missing? Open `/bcs report` while the item or buff is active. It lists every text the addon did not use.
+- Item texts can load late. The addon reads them again for a few seconds, so a number can still change right after you open the window.
+- The addon reads English texts. They are all in `Patterns.lua`. One line adds a new one.
+- Spell power shows what counts for all schools. The extra of your best school has its own line.
+- Talents that lower your chance to be critically hit are not included.
+
+## 1.14.2 support is experimental
+
+The new character window was tested in a simulated client, not in the game yet, so expect bugs. Type `/console scriptErrors 1` to show errors. Report them on GitHub or Discord with the error text or a screenshot.
+
+## Credits
+
+- Moh, Bennylava, Lexie and [Spit](https://github.com/Otari98/BetterCharacterStats) created and built BetterCharacterStats.
+- [pepopo978](https://github.com/pepopo978/BetterCharacterStats) maintains the version this fork is based on, with MarcelineVQ, Mats391 and others.
+- Valsha tested it, found many missing stats and came up with ideas.
+- [ShikawaLePaladin](https://github.com/ShikawaLePaladin/BetterCharacterStats), [thetimel3ss](https://github.com/thetimel3ss/BetterCharacterStats) and Extended Character Stats were the source of some ideas.
