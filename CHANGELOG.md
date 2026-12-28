@@ -11,7 +11,7 @@ First version of this fork, based on the version of pepopo978.
 
 ### Added
 
-- 1.14.2 client support in the same folder. Experimental.
+- 1.14.2 client support in the same folder.
 - Six stats for each role on the right side: tank, bear and cat, melee, ranged, caster and healer.
   Your talents decide the role, or `/bcs role`.
 - Tooltips list everything that gives a stat. Buffs come first and in green.

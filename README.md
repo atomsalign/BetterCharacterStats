@@ -58,7 +58,7 @@ See the [changelog](CHANGELOG.md) for the full list.
 
 Nothing is required.
 
-- **WeakAuras on 1.14.2:** [this text](docs/haste-weakaura.txt) shows your haste and spell power on your screen. Copy it and import it in WeakAuras.
+- **WeakAuras on 1.14.2:** [this text](docs/haste-weakaura.txt) shows your haste and spell power on your screen. Copy it and import it in WeakAuras. It is set to Arcane. Change `"arcane"` in the first line of its code to your own school, or to `"all"`.
 - **pfUI:** the panel takes over its look.
 - **Other addons:** ask for your haste with `BCS:CurrentHaste()`, or put `"attack"`, `"arcane"` or another school between the brackets.
 
@@ -82,13 +82,13 @@ Nothing is required.
 - Spell power shows what counts for all schools. The extra of your best school has its own line.
 - Talents that lower your chance to be critically hit are not included.
 
-## 1.14.2 support is experimental
+## Tested on both clients
 
-The new character window was tested in a simulated client, not in the game yet, so expect bugs. Type `/console scriptErrors 1` to show errors. Report them on GitHub or Discord with the error text or a screenshot.
+Monza tested on 1.12.1 and Valsha on 1.14.2. Not every class and item was tried, so a stat can still be missing. Type `/console scriptErrors 1` to show errors. Report them on GitHub or Discord with the error text, a screenshot or the text of `/bcs report`.
 
 ## Credits
 
 - Moh, Bennylava, Lexie and [Spit](https://github.com/Otari98/BetterCharacterStats) created and built BetterCharacterStats.
 - [pepopo978](https://github.com/pepopo978/BetterCharacterStats) maintains the version this fork is based on, with MarcelineVQ, Mats391 and others.
-- Valsha tested it, found many missing stats and came up with ideas.
+- Valsha tested on 1.14.2, found many missing stats and came up with ideas.
 - [ShikawaLePaladin](https://github.com/ShikawaLePaladin/BetterCharacterStats), [thetimel3ss](https://github.com/thetimel3ss/BetterCharacterStats) and Extended Character Stats were the source of some ideas.
