@@ -157,6 +157,24 @@ eventFrame:SetScript("OnEvent", function()
 	end
 end)
 
+-- Some values are long, such as "24.8% (30.8%)". Then the whole side gets a narrower font
+local fonts = {}
+local function FitRows(prefix)
+	local wide = false
+	for i = 1, 6 do
+		local label, text = _G[prefix .. i .. "Label"], _G[prefix .. i .. "StatText"]
+		if not fonts[label] then fonts[label], fonts[text] = { label:GetFont() }, { text:GetFont() } end
+		label:SetFont(fonts[label][1], fonts[label][2], fonts[label][3])
+		text:SetFont(fonts[text][1], fonts[text][2], fonts[text][3])
+		if label:GetStringWidth() + text:GetStringWidth() > 102 then wide = true end
+	end
+	if not wide then return end
+	for i = 1, 6 do
+		_G[prefix .. i .. "Label"]:SetFont(BCS.FONT, 11)
+		_G[prefix .. i .. "StatText"]:SetFont(BCS.FONT, 11)
+	end
+end
+
 function BCS:UpdateStats()
 	BCS.needUpdate = false
 	if BCS.needScanTalents then BCS:FindRole() end
@@ -164,6 +182,7 @@ function BCS:UpdateStats()
 	RequestTree()
 	BCS:UpdatePaperdollStats("PlayerStatFrameLeft", "PLAYERSTAT_BASE_STATS")
 	BCS:UpdateRole("PlayerStatFrameRight")
+	FitRows("PlayerStatFrameRight")
 	BCS:UpdateWindow()
 end
 

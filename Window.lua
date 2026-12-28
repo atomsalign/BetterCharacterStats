@@ -186,8 +186,37 @@ function BCS:ShowWindow(show)
 	end
 end
 
+-- the BCS button --------------------------------------------------------------------------------
+
+local function CreateButton()
+	-- on top of the right side, with the same right edge. Opens and closes the panel
+	local button = CreateFrame("Button", "BCSButton", BCSFrame, "UIPanelButtonTemplate")
+	button:SetWidth(36)
+	button:SetHeight(18)
+	button:SetPoint("BOTTOMRIGHT", BCSFrame, "TOPRIGHT", 0, 1)
+	button:SetFrameLevel(CharacterModelFrame:GetFrameLevel() + 5)
+	local label = button:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+	label:SetPoint("CENTER", button, "CENTER", 0, 0)
+	label:SetText("BCS")
+	local function ShowTip()
+		GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+		GameTooltip:SetText(BCSConfig.showPanel and L.HIDE_ALL or L.SHOW_ALL)
+		GameTooltip:Show()
+	end
+	button:SetScript("OnClick", function()
+		BCS:ShowWindow(not BCSConfig.showPanel)
+		ShowTip()
+	end)
+	button:SetScript("OnEnter", ShowTip)
+	button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	-- after the scripts, because pfUI adds its own to them
+	if pfUI and pfUI.api and pfUI.api.SkinButton then pfUI.api.SkinButton(button) end
+end
+
 function BCS:CreateWindow()
 	if type(BCSConfig.closed) ~= "table" then BCSConfig.closed = {} end
+	BCSConfig.group = nil   -- a menu that is gone again
+	CreateButton()
 	if BCSConfig.showPanel then BCS:ShowWindow(true) end
 end
 
@@ -332,7 +361,11 @@ SlashCmdList["BCS"] = function(message)
 			BCS:Print("the gear score needs Nampower on this client")
 		end
 	elseif command == "role" then
-		if BCS:IsRole(value) then BCSConfig.role = value elseif value == "auto" then BCSConfig.role = nil end
+		if BCS:IsRole(value) then
+			BCSConfig.role = value
+		elseif value == "auto" then
+			BCSConfig.role = nil
+		end
 		if BCSFrame:IsVisible() then BCS:UpdateStats() end
 		local role, automatic = BCS:GetRole()
 		BCS:Print("role: " .. role .. (automatic and " (automatic)" or ""))

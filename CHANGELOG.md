@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.19.0 (2026-12-29)
+
+- A BCS button above the right side opens and closes the panel with all stats, the same as `/bcs all`.
+- Long values on the right side get a narrower font, so they fit.
+
 ## 1.18.0 (2026-12-28)
 
 - Gear score in the tooltip of Armor, and with `/bcs score`. On 1.12.1 this needs Nampower.

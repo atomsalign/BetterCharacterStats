@@ -25,6 +25,14 @@ The left side stays as it was. The right side shows what your role needs.
 - Active buffs come first in the list, then your gear from high to low.
 - Trinkets with charges, such as Zandalarian Hero Charm, count every charge.
 
+### All stats with one click
+
+![The panel with all stats](images/panel.png)
+
+- Click the BCS button above your stats, or type `/bcs all`. Click again to close the panel.
+- Click a title to open or close a group.
+- It stays the way you left it.
+
 ### Gear score
 
 ![Gear score in the tooltip of Armor](images/score.png)
@@ -32,13 +40,6 @@ The left side stays as it was. The right side shows what your role needs.
 - Some groups ask for it. Hover over Armor, or type `/bcs score`.
 - It is the same weighted score as in BetterCharacterPanel, so your numbers match. Rare and uncommon items count for less than epic ones.
 - On 1.12.1 it needs [Nampower](https://github.com/brues-code/nampower). Without it, the line is not there.
-
-### All stats at once
-
-![The panel with all stats](images/panel.png)
-
-- Type `/bcs all` for a panel next to the character window. It is off by default.
-- Click a title to open or close a group.
 
 ### Everything else
 
@@ -79,7 +80,7 @@ Nothing is required. Only the gear score on 1.12.1 needs Nampower.
 | `/bcs role <name>` | Pick a role: tank, feral, melee, ranged, caster or healer |
 | `/bcs role auto` | Find the role by your talents again |
 | `/bcs score` | Your gear score |
-| `/bcs all` | Panel with all stats on or off |
+| `/bcs all` | Panel with all stats on or off, the same as the BCS button |
 | `/bcs report` | A text to copy when a stat is wrong |
 | `/bcs rules <name>` | Boss formulas: turtle, classic or auto |
 
