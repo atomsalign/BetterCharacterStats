@@ -33,7 +33,7 @@ BCS["L"] = {
 
 	--boss
 	MELEE_MISS_VS_BOSS_TOOLTIP = [[|cffffffffChance To Miss Boss(lvl 63)|r]],
-	MELEE_MISS_VS_BOSS_TOOLTIP_SUB = [[Melee attack miss chance due to mob being higher level than you.]],
+	MELEE_MISS_VS_BOSS_TOOLTIP_SUB = [[Your chance to miss with melee attacks. With two weapons, normal attacks miss 19%% more. Special attacks do not.]],
 	MELEE_DODGE_VS_BOSS_TOOLTIP = [[|cffffffffChance Boss(lvl 63) Dodges|r]],
 	MELEE_DODGE_VS_BOSS_TOOLTIP_SUB = [[The formula is 5%% dodge chance + (315 - your weapon skill) * 0.1%%.]],
 	MELEE_GLANCE_VS_BOSS_TOOLTIP = [[|cffffffffPercent Glancing Damage vs Boss(lvl 63)|r]],
@@ -132,6 +132,9 @@ BCS["L"] = {
 	NEEDED_BOSS = "Needed for a boss",
 	NEEDED_SPECIAL = "Needed for special attacks",
 	NEEDED_WHITE = "Needed for normal attacks",
+	SPECIAL_MISS = "Special attacks miss a boss",
+	WHITE_MISS = "Normal attacks miss a boss",
+	ALL_MISS = "Attacks miss a boss",
 	AGAINST_BOSS = "Against a boss",
 	MOST_THAT_HELPS = "Crit cap for a boss",
 	BOSS_DODGES = "A boss dodges",
@@ -157,6 +160,7 @@ BCS["L"] = {
 	PLAYERSTAT_SPELL_SCHOOLS = "Schools",
 	WEAPON_SKILL_COLON = "Wep Skill:",
 	MISS_CHANCE_COLON = "Miss %:",
+	WHITE_MISS_COLON = "White Miss:",
 	DODGE_CHANCE_COLON = "Dodge %:",
 	GLANCE_REDUCTION_COLON = "Glance Dmg:",
 	CRIT_CAP_COLON = "Crit Cap:",

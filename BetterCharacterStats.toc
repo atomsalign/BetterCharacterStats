@@ -1,7 +1,7 @@
 ## Interface: 11200
 ## Title: BetterCharacterStats
 ## Author: moh, Bennylava, Lexie, Spit, Pepopo, MarcelineVQ, Monza
-## Version: 1.17.0
+## Version: 1.17.1
 ## Notes: The stats that matter for your role, in the standard character window. /bcs
 ## SavedVariablesPerCharacter: BCSConfig
 

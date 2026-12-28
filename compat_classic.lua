@@ -42,7 +42,7 @@ end
 
 function C.HasOffhandWeapon()
 	if C_PaperDollInfo and C_PaperDollInfo.OffhandHasWeapon then
-		return C_PaperDollInfo.OffhandHasWeapon() and true or false
+		if C_PaperDollInfo.OffhandHasWeapon() then return true end
 	end
 	local _, speed = UnitAttackSpeed("player")
 	return speed ~= nil and speed > 0

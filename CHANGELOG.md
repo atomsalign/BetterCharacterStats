@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.17.1 (2026-12-28)
+
+- "Miss %" with two weapons was the chance for normal attacks only, without saying so. It is now
+  called "White Miss", and the tooltips show special and normal attacks apart.
+
 ## 1.17.0 (2026-12-28)
 
 First version of this fork, based on the version of pepopo978.

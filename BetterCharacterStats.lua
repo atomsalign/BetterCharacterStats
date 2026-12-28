@@ -345,6 +345,20 @@ local function AddSurvival()
 	Line(L.CRIT_BOSS, Percent(BCS:GetCritTaken()))
 end
 
+-- Special attacks miss as if you hold one weapon. Two weapons only make the
+-- normal attacks miss more, so always say which of the two a number is for.
+local function AddMissChances()
+	local main, off = BCS:GetMHWeaponSkill(), BCS:GetOHWeaponSkill()
+	local special = BCS:GetMissChance(main)
+	if Client.HasOffhandWeapon() then
+		Line(L.SPECIAL_MISS, Percent(special))
+		local white, whiteOff = BCS:GetDualWieldMissChance(main), BCS:GetDualWieldMissChance(off, true)
+		Line(L.WHITE_MISS, Percent(white) .. (whiteOff ~= white and " | " .. Percent(whiteOff) or ""))
+	else
+		Line(L.ALL_MISS, Percent(special))
+	end
+end
+
 -- a number with its bonus, green when higher and red when lower
 local function FormatStat(name, base, posBuff, negBuff, statFrame, text)
 	local effective = max(0, base + posBuff + negBuff)
@@ -805,8 +819,13 @@ function BCS:SetHitRating(statFrame, ratingType)
 			StatFrame_OnEnter()
 			local _, special = BCS:GetHitCap("SPECIAL")
 			local _, white = BCS:GetHitCap("WHITE")
-			Line(L.NEEDED_SPECIAL, Percent(special))
-			if white ~= special then Line(L.NEEDED_WHITE, Percent(white)) end
+			if white ~= special then
+				Line(L.NEEDED_SPECIAL, Percent(special))
+				Line(L.NEEDED_WHITE, Percent(white))
+			else
+				Line(L.NEEDED_BOSS, Percent(special))
+			end
+			AddMissChances()
 			AddSourceLines({ "hit" }, "%")
 			GameTooltip:Show()
 		end)
@@ -919,7 +938,7 @@ function BCS:SetBossMissChance(statFrame)
 	local frame = statFrame
 	local text = _G[statFrame:GetName() .. "StatText"]
 	local label = _G[statFrame:GetName() .. "Label"]
-	label:SetText(L.MISS_CHANCE_COLON)
+	label:SetText(Client.HasOffhandWeapon() and L.WHITE_MISS_COLON or L.MISS_CHANCE_COLON)
 
 	local mh_miss = BCS:GetMissChance(BCS:GetMHWeaponSkill())
 
@@ -933,6 +952,7 @@ function BCS:SetBossMissChance(statFrame)
 
 	statFrame.tooltip = format(L.MELEE_MISS_VS_BOSS_TOOLTIP)
 	statFrame.tooltipSubtext = format(L.MELEE_MISS_VS_BOSS_TOOLTIP_SUB)
+	statFrame.details = AddMissChances
 	AddTooltip(statFrame)
 end
 
