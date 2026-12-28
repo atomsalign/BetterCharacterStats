@@ -42,7 +42,20 @@ end
 
 -- the character ----------------------------------------------------------------------
 
+-- the form you are in, as its number on the bar
+function C.ActiveForm()
+	for index = 1, GetNumShapeshiftForms() do
+		local _, _, active = GetShapeshiftFormInfo(index)
+		if active then return index end
+	end
+end
+
+function C.ReadSpell(tooltip, index) tooltip:SetSpell(index, BOOKTYPE_SPELL) end
+
 function C.HasOffhandWeapon()
+	-- a cat or bear has one weapon: its claws
+	local _, class = UnitClass("player")
+	if class == "DRUID" and UnitPowerType("player") ~= 0 then return false end
 	return OffhandHasWeapon() and true or false
 end
 

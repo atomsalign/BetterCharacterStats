@@ -378,9 +378,92 @@ local function AddMissChances()
 	end
 end
 
+local function Header(text) GameTooltip:AddLine(text, NORMAL_FONT_COLOR.r, NORMAL_FONT_COLOR.g, NORMAL_FONT_COLOR.b) end
+
+local function AddSourceList(own, buffs)
+	for _, line in ipairs(own) do Line(line.name, format("%+d", line.points), 0.7, 0.7, 0.7) end
+	for _, line in ipairs(buffs) do
+		if line.value < 0 then
+			Line(line.name, format("%+d", line.points), 1, 0.1, 0.1)
+		else
+			Line(line.name, format("%+d", line.points), 0.1, 1, 0.1)
+		end
+	end
+end
+
+-- What percentages give together, divided between them. Together they turn before
+-- into total. Returns the sum of the rounded parts
+local function Divide(percentages, before, total)
+	local factor, sum = 1, 0
+	for _, line in ipairs(percentages) do factor = factor * (1 + line.value / 100) end
+	for _, line in ipairs(percentages) do
+		local part = math.log(1 + line.value / 100)
+		if math.abs(factor - 1) > 0.0001 then
+			part = (total - before) * part / math.log(factor)
+		else
+			part = before * part
+		end
+		line.points = floor(part + 0.5)
+		sum = sum + line.points
+	end
+	return sum
+end
+
+-- Your own points, without gear, talents and buffs. The game tells them while no
+-- percentage is active, so remember them. Otherwise count the points on the gear
+local function OwnPoints(stat, rest, percentages)
+	local current, _, more, less = UnitStat("player", stat)
+	local level = UnitLevel("player")
+	if type(BCSConfig.own) ~= "table" or BCSConfig.own.level ~= level then BCSConfig.own = { level = level } end
+	if not percentages[1] then BCSConfig.own[stat] = current - more - less end
+	local own = tonumber(BCSConfig.own[stat]) or rest - BCS:GetGearPoints(stat)
+	if own < 0 or own > rest then own = rest end
+	return own
+end
+
+-- Where a base stat (1 to 5) or armor (6) comes from. The lines add up to the total
+local function AddStatSources(stat, total)
+	local own, buffs, percentages, ofItems = {}, {}, {}, {}
+	local factor, itemFactor, flat = 1, 1, 0
+	BCS:ForEachStatSource(stat, function(name, value, percent, kind, items)
+		if percent and value <= -100 then return end
+		local line = { name = name, value = value, points = value }
+		if percent then
+			line.name = format("%s (%d%%)", name, value)
+			if items then
+				itemFactor = itemFactor * (1 + value / 100)
+				tinsert(ofItems, line)
+			else
+				factor = factor * (1 + value / 100)
+				tinsert(percentages, line)
+			end
+		else
+			flat = flat + value
+		end
+		tinsert(kind == "auras" and buffs or own, line)
+	end)
+	local rest = total - flat - Divide(percentages, total / factor, total)
+	GameTooltip:AddLine(" ")
+	Header(L.COMES_FROM)
+	if stat == 6 then
+		local _, agility = UnitStat("player", 2)
+		local fromAgility = math.min(agility * 2, math.max(rest, 0))
+		rest = rest - fromAgility
+		rest = rest - Divide(ofItems, rest / itemFactor, rest)
+		Line(L.GEAR, format("%+d", rest), 0.7, 0.7, 0.7)
+		Line(Client.StatName(2), format("%+d", fromAgility), 0.7, 0.7, 0.7)
+	else
+		local natural = OwnPoints(stat, rest, percentages)
+		Line(L.CHARACTER, format("%+d", natural), 0.7, 0.7, 0.7)
+		if rest ~= natural then Line(L.GEAR, format("%+d", rest - natural), 0.7, 0.7, 0.7) end
+	end
+	AddSourceList(own, buffs)
+end
+
 local function AddGearScore()
 	local score, unknown = BCS:GetGearScore()
 	if not score then return end
+	GameTooltip:AddLine(" ")
 	Line(L.GEAR_SCORE, format("%.1f", score))
 	if unknown > 0 then GameTooltip:AddLine(format(L.UNKNOWN_ITEMS, unknown), 0.7, 0.7, 0.7) end
 end
@@ -571,40 +654,38 @@ function BCS:SetStat(statFrame, statIndex)
 	local text = _G[statFrame:GetName() .. "StatText"]
 
 	label:SetText(Client.StatName(statIndex) .. ":")
-	local stat, effectiveStat, posBuff, negBuff = UnitStat("player", statIndex)
+	local _, effectiveStat, posBuff, negBuff = UnitStat("player", statIndex)
 
-	-- Set the tooltip text
-	local tooltipText = HIGHLIGHT_FONT_COLOR_CODE .. Client.StatName(statIndex) .. " "
+	-- the list in the tooltip explains the number, so its title stays short
+	statFrame.tooltip = Client.StatName(statIndex) .. " " .. effectiveStat
 
-	if ((posBuff == 0) and (negBuff == 0)) then
-		text:SetText(effectiveStat)
-		statFrame.tooltip = tooltipText .. effectiveStat .. FONT_COLOR_CODE_CLOSE
+	-- red when something lowers the stat, even if there are buffs as well
+	if negBuff < 0 then
+		text:SetText(RED_FONT_COLOR_CODE .. effectiveStat .. FONT_COLOR_CODE_CLOSE)
+	elseif posBuff > 0 then
+		text:SetText(GREEN_FONT_COLOR_CODE .. effectiveStat .. FONT_COLOR_CODE_CLOSE)
 	else
-		tooltipText = tooltipText .. effectiveStat
-		if (posBuff > 0 or negBuff < 0) then
-			tooltipText = tooltipText .. " (" .. (stat - posBuff - negBuff) .. FONT_COLOR_CODE_CLOSE
-		end
-		if (posBuff > 0) then
-			tooltipText = tooltipText .. FONT_COLOR_CODE_CLOSE .. GREEN_FONT_COLOR_CODE .. "+" .. posBuff .. FONT_COLOR_CODE_CLOSE
-		end
-		if (negBuff < 0) then
-			tooltipText = tooltipText .. RED_FONT_COLOR_CODE .. " " .. negBuff .. FONT_COLOR_CODE_CLOSE
-		end
-		if (posBuff > 0 or negBuff < 0) then
-			tooltipText = tooltipText .. HIGHLIGHT_FONT_COLOR_CODE .. ")" .. FONT_COLOR_CODE_CLOSE
-		end
-		statFrame.tooltip = tooltipText
-
-		-- If there are any negative buffs then show the main number in red even if there are
-		-- positive buffs. Otherwise show in green.
-		if (negBuff < 0) then
-			text:SetText(RED_FONT_COLOR_CODE .. effectiveStat .. FONT_COLOR_CODE_CLOSE)
-		else
-			text:SetText(GREEN_FONT_COLOR_CODE .. effectiveStat .. FONT_COLOR_CODE_CLOSE)
-		end
+		text:SetText(effectiveStat)
 	end
 
-	SetTooltip(statFrame, function() Client.ShowStatTooltip(statIndex) end)
+	SetTooltip(statFrame, function()
+		-- the numbers replace the sentence of the game. A stat that gives your class
+		-- nothing keeps the sentence
+		local gives = false
+		BCS:ForEachStatEffect(statIndex, function(name, value)
+			if not gives then
+				gives = true
+				GameTooltip:SetOwner(this, "ANCHOR_RIGHT")
+				GameTooltip:SetText(this.tooltip, 1, 1, 1)
+				Header(L.GIVES_YOU)
+			end
+			Line(L["GIVES_" .. name], value)
+		end)
+		if not gives then Client.ShowStatTooltip(statIndex) end
+		local _, total = UnitStat("player", statIndex)
+		AddStatSources(statIndex, total)
+		GameTooltip:Show()
+	end)
 end
 
 function BCS:SetArmor(statFrame, levelDifference)
@@ -900,7 +981,7 @@ function BCS:SetMeleeCritChance(statFrame)
 	local label = _G[statFrame:GetName() .. "Label"]
 
 	label:SetText(L.MELEE_CRIT_COLON)
-	text:SetText(format("%.2f%%", BCS:GetCritChance()))
+	text:SetText(Percent(BCS:GetCritChance()))
 
 	statFrame.tooltip = L.MELEE_CRIT_TOOLTIP
 	statFrame.tooltipSubtext = L.MELEE_CRIT_TOOLTIP_SUB
@@ -1207,7 +1288,7 @@ function BCS:SetRangedCritChance(statFrame)
 	end
 
 	local crit = BCS:GetRangedCritChance()
-	text:SetText(format("%.2f%%", crit))
+	text:SetText(Percent(crit))
 
 	statFrame.tooltip = L.RANGED_CRIT_TOOLTIP
 	statFrame.tooltipSubtext = L.RANGED_CRIT_TOOLTIP_SUB
@@ -1309,7 +1390,7 @@ function BCS:SetDodge(statFrame, leveldiff)
 	local label = _G[statFrame:GetName() .. "Label"]
 
 	label:SetText(L.DODGE_COLON)
-	text:SetText(format("%.2f%%", BCS:GetEffectiveDodgeChance(leveldiff)))
+	text:SetText(Percent(BCS:GetEffectiveDodgeChance(leveldiff)))
 
 	statFrame.tooltip = L.PLAYER_DODGE_TOOLTIP
 	statFrame.tooltipSubtext = L.PLAYER_DODGE_TOOLTIP_SUB
@@ -1322,7 +1403,7 @@ function BCS:SetParry(statFrame, leveldiff)
 	local label = _G[statFrame:GetName() .. "Label"]
 
 	label:SetText(L.PARRY_COLON)
-	text:SetText(format("%.2f%%", BCS:GetEffectiveParryChance(leveldiff)))
+	text:SetText(Percent(BCS:GetEffectiveParryChance(leveldiff)))
 
 	statFrame.tooltip = L.PLAYER_PARRY_TOOLTIP
 	statFrame.tooltipSubtext = L.PLAYER_PARRY_TOOLTIP_SUB
@@ -1341,7 +1422,7 @@ function BCS:SetBlock(statFrame, leveldiff)
 	end
 
 	label:SetText(L.BLOCK_COLON)
-	text:SetText(format("%.2f%%", blockChance))
+	text:SetText(Percent(blockChance))
 
 	statFrame.tooltip = L.PLAYER_BLOCK_TOOLTIP
 	statFrame.tooltipSubtext = L.PLAYER_BLOCK_TOOLTIP_SUB
@@ -1364,7 +1445,7 @@ function BCS:SetTotalAvoidance(statFrame, leveldiff)
 	local total = BCS:GetAvoidance(leveldiff)
 
 	label:SetText(L.TOTAL_COLON)
-	text:SetText(format("%.2f%%", total))
+	text:SetText(Percent(total))
 	statFrame.details = AddSurvival
 
 	statFrame.tooltip = L.TOTAL_AVOIDANCE_TOOLTIP
@@ -1517,7 +1598,7 @@ function BCS:SetDefenseCap(statFrame)
 end
 
 function BCS:SetCritTaken(statFrame)
-	SetRow(statFrame, L.CRIT_TAKEN_COLON, format("%.2f%%", BCS:GetCritTaken()), L.CRIT_TAKEN_TOOLTIP, L.CRIT_TAKEN_TOOLTIP_SUB)
+	SetRow(statFrame, L.CRIT_TAKEN_COLON, Percent(BCS:GetCritTaken()), L.CRIT_TAKEN_TOOLTIP, L.CRIT_TAKEN_TOOLTIP_SUB)
 end
 
 function BCS:UpdatePaperdollStats(prefix, index)
@@ -1544,7 +1625,19 @@ function BCS:UpdatePaperdollStats(prefix, index)
 		BCS:SetStat(stat4, 4)
 		BCS:SetStat(stat5, 5)
 		BCS:SetArmor(stat6)
-		stat6.details = AddGearScore
+		-- the numbers replace the sentence here as well
+		stat6.tooltipSubtext = nil
+		local _, total = UnitArmor("player")
+		stat6.tooltip = ARMOR .. " " .. total
+		stat6.details = function()
+			local _, armor = UnitArmor("player")
+			local level = UnitLevel("player")
+			local reduction = armor / (85 * level + 400)
+			Header(L.GIVES_YOU)
+			Line(L.LESS_DAMAGE, Percent(100 * reduction / (reduction + 1)))
+			AddStatSources(6, armor)
+			AddGearScore()
+		end
 	elseif (index == "PLAYERSTAT_MELEE_COMBAT") then
 		BCS:SetWeaponSkill(stat1)
 		BCS:SetDamage(stat2)
@@ -1813,6 +1906,7 @@ function BCS:CreateRows(parent, name, x, y, width, font)
 		glow:SetPoint("TOPLEFT", row, "TOPLEFT", -3, 0)
 		glow:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", 3, 0)
 		glow:SetVertexColor(1, 0.82, 0, 0.35)
+		glow:SetBlendMode("ADD")   -- keeps the text below it bright
 		-- its own frame, other addons know it by this name
 		local stat = CreateFrame("Frame", name .. i .. "Stat", row)
 		stat:SetWidth(30)

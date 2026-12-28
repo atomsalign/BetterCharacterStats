@@ -312,6 +312,9 @@ P.ANY_ATTACK_POWER = {
 	{ "melee attack power[^%d]-by (%d+)", "attack_power" },
 	{ "attack power[^%d]-by (%d+)", "attack_power", both = true },
 }
+-- not your own base stats
+P.NO_STAT = { "demon", "pet", "target", "totem", "regeneration", "based", "damage", "healing", "effectiveness", "aura", "spell",
+	"your target", "enem", "expose", "shield", "bonus of" }
 P.ANY_SPELL_CRIT = {
 	{ "critical[^%d]-spells[^%d]-by (%d+)%%", "spell_crit" },
 	{ "spell critical[^%d]-by (%d+)%%", "spell_crit" },

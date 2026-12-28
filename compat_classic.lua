@@ -40,7 +40,20 @@ end
 
 -- the character ----------------------------------------------------------------------
 
+-- the form you are in, as its number on the bar
+function C.ActiveForm()
+	local index = GetShapeshiftForm()
+	return index and index > 0 and index or nil
+end
+
+function C.ReadSpell(tooltip, index)
+	if tooltip.SetSpellBookItem then tooltip:SetSpellBookItem(index, BOOKTYPE_SPELL) else tooltip:SetSpell(index, BOOKTYPE_SPELL) end
+end
+
 function C.HasOffhandWeapon()
+	-- a cat or bear has one weapon: its claws
+	local _, class = UnitClass("player")
+	if class == "DRUID" and UnitPowerType("player") ~= 0 then return false end
 	if C_PaperDollInfo and C_PaperDollInfo.OffhandHasWeapon then
 		if C_PaperDollInfo.OffhandHasWeapon() then return true end
 	end

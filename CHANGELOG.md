@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.20.0 (2026-12-29)
+
+- The tooltips of the base stats show what they give you: attack power, crit, dodge, armor, health,
+  mana, spell crit and mana per 5 seconds.
+- Below that they show where the stat comes from: your character, gear, talents, racials and buffs.
+  The list adds up to the total. Armor has this too.
+- Druids see the bonuses of their current form, such as Heart of the Wild.
+- A cat or bear never counts as holding two weapons.
+- Percentages show one decimal everywhere: 36.2% instead of 36.20%.
+
 ## 1.19.0 (2026-12-29)
 
 - A BCS button above the right side opens and closes the panel with all stats, the same as `/bcs all`.

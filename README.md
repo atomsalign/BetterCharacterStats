@@ -25,6 +25,15 @@ The left side stays as it was. The right side shows what your role needs.
 - Active buffs come first in the list, then your gear from high to low.
 - Trinkets with charges, such as Zandalarian Hero Charm, count every charge.
 
+### What your base stats do
+
+![Strength as a cat and Stamina as a bear](images/stats.png)
+
+- Hover over a base stat to see what it gives you: attack power, crit, dodge, health, mana or mana per 5 seconds.
+- Below that you see where it comes from: your character, your gear, your talents and your buffs. The list adds up to the number at the top.
+- Armor works the same way. A bear sees how much armor Dire Bear Form gives.
+- Druids see what counts in their current form. Agility only gives attack power as a cat, for example.
+
 ### All stats with one click
 
 ![The panel with all stats](images/panel.png)
@@ -90,6 +99,9 @@ Nothing is required. Only the gear score on 1.12.1 needs Nampower.
 - Item texts can load late. The addon reads them again for a few seconds, so a number can still change right after you open the window.
 - The addon reads English texts. They are all in `Patterns.lua`. One line adds a new one.
 - Spell power shows what counts for all schools. The extra of your best school has its own line.
+- Two percentages on one stat make each other stronger. What they give together is divided between them, so the list adds up.
+- Crit and dodge from Agility only show at level 60.
+- With a percentage active, the points of your gear are read from its texts. An enchant with an unusual text can then count for your character instead.
 - Gear score only looks at item level, quality and slot. It does not know if a stat is good for you.
 - Talents that lower your chance to be critically hit are not included.
 

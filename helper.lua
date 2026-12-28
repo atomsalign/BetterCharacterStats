@@ -10,7 +10,7 @@ BCS = BCS or {}
 local L = BCS.L
 local P = BCS.Patterns
 local Client = BCS.Client
-local strfind, tonumber, type, pairs, getn = string.find, tonumber, type, pairs, table.getn
+local strfind, tonumber, type, pairs, getn, format = string.find, tonumber, type, pairs, table.getn, string.format
 local floor = math.floor
 local _, playerClass = UnitClass("player")
 
@@ -93,6 +93,72 @@ BCS.Gear, BCS.Talents, BCS.Auras = gear, talents, auras
 local sources = { gear = {}, talents = {}, auras = {}, game = {} }
 local useTexts = {}   -- name of the buff -> "Use:" text of the item, 1.14.2 only
 
+-- What raises Strength, Agility, Stamina, Intellect, Spirit and Armor. This does
+-- not know talents or items by name: it reads every "Strength increased by 10%".
+-- 7 to 9 are percentages of attack power, health and mana.
+local STAT_NAMES = { "strength", "agility", "stamina", "intellect", "spirit", "armor", "attack power", "health", "mana" }
+local statSources = { gear = {}, talents = {}, racials = {}, auras = {}, form = {} }
+
+-- kind "auras" also takes numbers, such as "Strength increased by 50"
+local function ReadStats(kind, name, text)
+	if not strfind(text, "by %d") then return end
+	local always = kind ~= "auras"
+	text = string.lower(text)
+	local from = 1
+	while true do
+		local start, stop, value, percent = strfind(text, "by (%d+)(%%?)", from)
+		if not start then return end
+		-- the words before the number tell what it is for
+		local words = " " .. string.sub(text, from, start - 1) .. " "
+		from = stop + 1
+		-- "by 150% of your level" is no percentage of the stat
+		local skip = (always and percent == "") or string.sub(text, stop + 1, stop + 4) == " of "
+		if always then
+			-- a sentence about something that only works for a while: that is a buff
+			local _, dot = strfind(string.sub(text, 1, start), "^.*%.%s")
+			local sentence = string.sub(text, (dot or 0) + 1, (strfind(text, "%.", stop) or string.len(text)))
+			skip = skip or strfind(sentence, "for %d+ [smh]") or strfind(sentence, "lasts ") or strfind(sentence, "a chance")
+		end
+		for _, word in ipairs(P.NO_STAT) do skip = skip or strfind(words, word, 1, true) end
+		if not skip then
+			local all = strfind(words, "all stats") or strfind(words, "attributes") or strfind(words, "[^%a]stats[^%a]")
+			local lower = strfind(words, "reduce") or strfind(words, "decrease") or strfind(words, "lower")
+			local cat, bear = strfind(words, "[^%a]cat[^%a]"), strfind(words, "[^%a]bear[^%a]")
+			local form = strfind(words, "form") and (cat and bear and "both" or cat and "cat" or bear and "bear") or nil
+			for stat, statName in ipairs(STAT_NAMES) do
+				local found = strfind(words, "[^%a]" .. statName .. "[^%a]") or (all and stat <= 5)
+				if stat == 7 then
+					found = found and percent ~= "" and not strfind(words, "ranged")
+				elseif stat > 7 then
+					found = percent ~= "" and (strfind(words, "maximum " .. statName) or strfind(words, "total " .. statName))
+				end
+				if found then
+					table.insert(statSources[kind], {
+						name = name, stat = stat, value = tonumber(value) * (lower and -1 or 1), percent = percent ~= "",
+						form = form, items = stat == 6 and strfind(words, "from items") ~= nil,
+					})
+				end
+			end
+		end
+	end
+end
+
+-- points of the base stats on the gear: "+20 Strength" and "Strength +9"
+local gearPoints = {}
+local function ReadGearPoints(text)
+	text = string.lower(text)
+	if string.len(text) > 60 or not strfind(text, "[%+%-]%d") or strfind(text, "equip:") then return end
+	for stat = 1, 5 do
+		local name = STAT_NAMES[stat]
+		local _, _, sign, value = strfind(text, "([%+%-])(%d+) " .. name)
+		if not value then _, _, sign, value = strfind(text, name .. " ([%+%-])(%d+)") end
+		if not value then _, _, sign, value = strfind(text, "([%+%-])(%d+) all stats") end
+		if not value then _, _, sign, value = strfind(text, "all stats ([%+%-])(%d+)") end
+		if value then gearPoints[stat] = (gearPoints[stat] or 0) + tonumber(sign .. value) end
+	end
+end
+function BCS:GetGearPoints(stat) return gearPoints[stat] or 0 end
+
 local function AddSource(kind, name, stats)
 	if next(stats) then table.insert(sources[kind], { name = name, stats = stats }) end
 end
@@ -115,6 +181,8 @@ end
 local function ScanGear()
 	Clear(gear)
 	sources.gear = {}
+	statSources.gear = {}
+	for stat = 1, 5 do gearPoints[stat] = nil end
 	for buff in pairs(useTexts) do useTexts[buff] = nil end
 	local counted = {}
 	for slot = 1, 19 do
@@ -137,6 +205,7 @@ local function ScanGear()
 							counted[key] = true
 							local bonus = {}
 							Match(P.SETS, text, bonus)
+							ReadGearPoints(text)
 							Sum(gear, bonus)
 							AddSource("gear", set or "Set", bonus)
 						end
@@ -145,6 +214,8 @@ local function ScanGear()
 						if buff then useTexts[buff] = text end
 					elseif not (strfind(text, P.SET_INACTIVE) or strfind(text, P.PROC)) then
 						Match(P.GEAR, text, stats)
+						ReadStats("gear", name, text)
+						ReadGearPoints(text)
 					end
 				end
 			end
@@ -191,8 +262,20 @@ local shadowform = false
 local function ScanTalents()
 	Clear(talents)
 	sources.talents = {}
+	statSources.talents, statSources.racials = {}, {}
+	-- racials are in the first tab of the spellbook
+	local _, _, _, spells = GetSpellTabInfo(1)
+	for index = 1, spells or 0 do
+		ResetTooltip()
+		Client.ReadSpell(tooltip, index)
+		for line = 2, tooltip:NumLines() do
+			local text = GetLine(line)
+			if text then ReadStats("racials", GetLine(1) or "?", text) end
+		end
+	end
 	ForEachTalentLine(function(text, name)
 		local stats = {}
+		ReadStats("talents", name, text)
 		if Match(P.TALENTS, text, stats) then
 			Sum(talents, stats)
 			AddSource("talents", name, stats)
@@ -307,6 +390,7 @@ local function ScanAuras()
 	Clear(auras)
 	Clear(buffTexts)
 	sources.auras = {}
+	statSources.auras = {}
 	local zealStacks, waterShieldStacks = 0, 0
 
 	for index = 1, Client.MAX_BUFFS do
@@ -324,6 +408,7 @@ local function ScanAuras()
 			if text then
 				buffTexts[text] = (buffTexts[text] or 0) + 1
 				if AddAuraText(title, text, P.BUFFS, parsed, stacks) then useful = true end
+				if line > 1 then ReadStats("auras", title, text) end
 			end
 		end
 		-- a trinket: its "Use:" text says what the buff gives
@@ -342,7 +427,10 @@ local function ScanAuras()
 		if not Client.ReadDebuff(tooltip, index) then break end
 		for line = 1, tooltip:NumLines() do
 			local text = GetLine(line)
-			if text then AddAuraText(GetLine(1) or "?", text, P.DEBUFFS, parsedDebuffs) end
+			if text then
+				AddAuraText(GetLine(1) or "?", text, P.DEBUFFS, parsedDebuffs)
+				if line > 1 then ReadStats("auras", GetLine(1) or "?", text) end
+			end
 		end
 	end
 
@@ -771,4 +859,83 @@ function BCS:GetGearScore()
 	end
 	if items == 0 then return end
 	return score / 17 * 1.355, unknown
+end
+
+-- base stats -------------------------------------------------------------------------------
+
+-- fn(name, value, percent, kind, items) for everything that raises this stat
+-- right now: 1 to 5, or 6 for armor. A bonus for a form only counts in that form
+function BCS:ForEachStatSource(stat, fn)
+	local form
+	if playerClass == "DRUID" then
+		local power = UnitPowerType("player")
+		form = power == 3 and "cat" or power == 1 and "bear" or nil
+		-- the form itself: more armor from items
+		local active = stat == 6 and Client.ActiveForm()
+		if active then
+			statSources.form = {}
+			local lines = GetLines("SetShapeshift", active)
+			for i = 2, getn(lines) do ReadStats("form", lines[1], lines[i]) end
+			for _, source in ipairs(statSources.form) do
+				if source.stat == 6 and source.items then fn(source.name, source.value, true, "form", true) end
+			end
+		end
+	end
+	for _, kind in ipairs({ "auras", "talents", "racials", "gear" }) do
+		for _, source in ipairs(statSources[kind]) do
+			if source.stat == stat and (not source.form or source.form == form or (source.form == "both" and form)) then
+				fn(source.name, source.value, source.percent, kind, source.items)
+			end
+		end
+	end
+end
+
+-- What a base stat gives, with the formulas of the server. The numbers are for 1 point, or how many points give 1%.
+-- Crit and dodge from Agility are only known for level 60.
+local STRENGTH_POWER = { WARRIOR = 2, PALADIN = 2, SHAMAN = 2, DRUID = 2 }
+local AGILITY_POWER = { ROGUE = 1, HUNTER = 1 }
+local AGILITY_RANGED = { WARRIOR = 1, ROGUE = 1, HUNTER = 2 }
+local AGILITY_CRIT = { ROGUE = 29, HUNTER = 53 }
+local AGILITY_DODGE = { ROGUE = 14.5, HUNTER = 26.5 }
+
+local function WithPercentages(stat, value)
+	BCS:ForEachStatSource(stat, function(_, more) value = value * (1 + more / 100) end)
+	return floor(value + 0.5)
+end
+
+-- the first 20 points give 1 each
+local function Pool(points, each)
+	return math.min(points, 20) + math.max(points - 20, 0) * each
+end
+
+-- fn(name of the text, value) for everything this stat gives, in your current form
+function BCS:ForEachStatEffect(stat, fn)
+	local _, points = UnitStat("player", stat)
+	if stat == 1 then
+		fn("ATTACK_POWER", format("%d", WithPercentages(7, points * (STRENGTH_POWER[playerClass] or 1))))
+		if STRENGTH_POWER[playerClass] and playerClass ~= "DRUID" and GetBlockChance() > 0 then
+			fn("BLOCK_VALUE", format("%d", floor(points / 20)))
+		end
+	elseif stat == 2 then
+		local power = AGILITY_POWER[playerClass]
+		if playerClass == "DRUID" and UnitPowerType("player") == 3 then power = 1 end
+		if power then fn("ATTACK_POWER", format("%d", WithPercentages(7, points * power))) end
+		if AGILITY_RANGED[playerClass] then fn("RANGED_POWER", format("%d", points * AGILITY_RANGED[playerClass])) end
+		if UnitLevel("player") == 60 then
+			fn("CRIT", format("%.1f%%", points / (AGILITY_CRIT[playerClass] or 20)))
+			fn("DODGE", format("%.1f%%", points / (AGILITY_DODGE[playerClass] or 20)))
+		end
+		fn("ARMOR", format("%d", points * 2))
+	elseif stat == 3 then
+		fn("HEALTH", format("%d", WithPercentages(8, Pool(points, 10))))
+	elseif stat == 4 and SPIRIT[playerClass] then
+		fn("MANA", format("%d", WithPercentages(9, Pool(points, 15))))
+		local class = SPELL_CRIT[playerClass]
+		if class then
+			fn("SPELL_CRIT", format("%.1f%%", points / (class[2] + class[3] * UnitLevel("player"))))
+		end
+	elseif stat == 5 and SPIRIT[playerClass] then
+		-- every 2 seconds, so 2.5 times in 5 seconds
+		fn("MANA_5", format("%d", points / SPIRIT[playerClass][1] * (1 + auras.spirit_regen / 100) * 2.5))
+	end
 end
