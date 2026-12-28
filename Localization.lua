@@ -122,6 +122,10 @@ BCS["L"] = {
 	ATTACK_HASTE_TOOLTIP = "Attack Haste",
 	ATTACK_HASTE_TOOLTIP_SUB = "Makes you attack faster. Every bonus multiplies with the others.",
 
+	-- gear score
+	GEAR_SCORE = "Gear score",
+	UNKNOWN_ITEMS = "Items not counted: %d",
+
 	-- lines in the tooltips
 	DAMAGE = "Damage",
 	ATTACK_SPEED = "Attack Speed",

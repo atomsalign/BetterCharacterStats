@@ -6,6 +6,7 @@ if BetterCharacterStats_Classic then setfenv(1, BetterCharacterStats_Classic) en
 BCS = BCS or {}
 
 local L = BCS.L
+local Client = BCS.Client
 local format, getn = string.format, table.getn
 local _, playerClass = UnitClass("player")
 
@@ -320,6 +321,16 @@ SlashCmdList["BCS"] = function(message)
 	elseif command == "all" then
 		BCS:ShowWindow(not BCSConfig.showPanel)
 		BCS:Print("panel with all stats " .. (BCSConfig.showPanel and "on" or "off"))
+	elseif command == "score" then
+		local score, unknown = BCS:GetGearScore()
+		if score then
+			BCS:Print(format("%s %.1f", L.GEAR_SCORE, score))
+			if unknown > 0 then BCS:Print(format(L.UNKNOWN_ITEMS, unknown)) end
+		elseif Client.ITEM_LEVELS() then
+			BCS:Print("no items found")
+		else
+			BCS:Print("the gear score needs Nampower on this client")
+		end
 	elseif command == "role" then
 		if BCS:IsRole(value) then BCSConfig.role = value elseif value == "auto" then BCSConfig.role = nil end
 		if BCSFrame:IsVisible() then BCS:UpdateStats() end
@@ -333,6 +344,7 @@ SlashCmdList["BCS"] = function(message)
 		BCS:Print("boss formulas: " .. (BCS:UseTurtleRules() and "turtle" or "classic") .. (BCSConfig.rules and "" or " (automatic)"))
 	else
 		BCS:Print("/bcs role: the stats on the right, " .. table.concat(BCS.ROLE_NAMES, ", ") .. " or auto")
+		BCS:Print("/bcs score: your gear score")
 		BCS:Print("/bcs all: a panel with all stats next to the character window")
 		BCS:Print("/bcs report: a text you can copy when a stat is wrong")
 		BCS:Print("/bcs rules turtle, classic or auto: formulas for bosses")

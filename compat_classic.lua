@@ -55,6 +55,13 @@ function C.ItemSubType(slot)
 	return subType
 end
 
+-- item level, quality and slot type
+C.ITEM_LEVELS = function() return true end
+function C.ItemLevel(link)
+	local _, _, quality, level, _, _, _, _, equipSlot = GetItemInfo(link)
+	return level, quality, equipSlot
+end
+
 -- UnitDefense can miss bonuses on this client, the skill list has them
 function C.Defense()
 	for index = 1, 200 do

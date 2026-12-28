@@ -735,3 +735,40 @@ end
 function BCS:GetSpellPen()
 	return gear.spell_pen + talents.spell_pen
 end
+
+-- gear score -------------------------------------------------------------------------------
+
+-- The weighted score that BetterCharacterPanel shows: item level, times a part
+-- for the quality, times a part for the slot. It says nothing about the stats.
+local QUALITY = { [0] = 1, [1] = 0.25, [2] = 0.6, [3] = 0.85, [4] = 1, [5] = 1.3 }
+local SMALL, MEDIUM = 0.5625, 0.75
+local SLOTS = {
+	[1] = 1, [2] = SMALL, [3] = MEDIUM, [5] = 1, [6] = SMALL, [7] = MEDIUM, [8] = MEDIUM, [9] = MEDIUM, [10] = MEDIUM,
+	[11] = SMALL, [12] = SMALL, [13] = SMALL, [14] = SMALL, [15] = SMALL, [16] = 1.6836, [17] = 1, [18] = 0.3164,
+}
+local TWO_HANDS = 2.6836
+if playerClass == "HUNTER" then
+	SLOTS[16], SLOTS[17], SLOTS[18], TWO_HANDS = 0.5, 0.5, 2, 1
+end
+
+-- score, and how many items the client does not know yet.
+-- Nothing when this client can not tell item levels
+function BCS:GetGearScore()
+	if not Client.ITEM_LEVELS() then return end
+	local score, items, unknown = 0, 0, 0
+	for slot, part in pairs(SLOTS) do
+		local link = GetInventoryItemLink("player", slot)
+		if link then
+			local level, quality, equipSlot = Client.ItemLevel(link)
+			if level and level > 0 and quality then
+				if slot == 16 and equipSlot == "INVTYPE_2HWEAPON" then part = TWO_HANDS end
+				score = score + level * (QUALITY[quality] or 1) * part
+				items = items + 1
+			else
+				unknown = unknown + 1
+			end
+		end
+	end
+	if items == 0 then return end
+	return score / 17 * 1.355, unknown
+end

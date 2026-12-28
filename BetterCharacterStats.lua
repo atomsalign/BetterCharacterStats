@@ -359,6 +359,13 @@ local function AddMissChances()
 	end
 end
 
+local function AddGearScore()
+	local score, unknown = BCS:GetGearScore()
+	if not score then return end
+	Line(L.GEAR_SCORE, format("%.1f", score))
+	if unknown > 0 then GameTooltip:AddLine(format(L.UNKNOWN_ITEMS, unknown), 0.7, 0.7, 0.7) end
+end
+
 -- a number with its bonus, green when higher and red when lower
 local function FormatStat(name, base, posBuff, negBuff, statFrame, text)
 	local effective = max(0, base + posBuff + negBuff)
@@ -1518,6 +1525,7 @@ function BCS:UpdatePaperdollStats(prefix, index)
 		BCS:SetStat(stat4, 4)
 		BCS:SetStat(stat5, 5)
 		BCS:SetArmor(stat6)
+		stat6.details = AddGearScore
 	elseif (index == "PLAYERSTAT_MELEE_COMBAT") then
 		BCS:SetWeaponSkill(stat1)
 		BCS:SetDamage(stat2)

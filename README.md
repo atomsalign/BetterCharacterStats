@@ -25,6 +25,14 @@ The left side stays as it was. The right side shows what your role needs.
 - Active buffs come first in the list, then your gear from high to low.
 - Trinkets with charges, such as Zandalarian Hero Charm, count every charge.
 
+### Gear score
+
+![Gear score in the tooltip of Armor](images/score.png)
+
+- Some groups ask for it. Hover over Armor, or type `/bcs score`.
+- It is the same weighted score as in BetterCharacterPanel, so your numbers match. Rare and uncommon items count for less than epic ones.
+- On 1.12.1 it needs [Nampower](https://github.com/brues-code/nampower). Without it, the line is not there.
+
 ### All stats at once
 
 ![The panel with all stats](images/panel.png)
@@ -56,7 +64,7 @@ See the [changelog](CHANGELOG.md) for the full list.
 
 ## Works with
 
-Nothing is required.
+Nothing is required. Only the gear score on 1.12.1 needs Nampower.
 
 - **WeakAuras on 1.14.2:** [this text](docs/haste-weakaura.txt) shows your haste and spell power on your screen. Copy it and import it in WeakAuras. It is set to Arcane. Change `"arcane"` in the first line of its code to your own school, or to `"all"`.
 - **pfUI:** the panel takes over its look.
@@ -70,6 +78,7 @@ Nothing is required.
 | `/bcs role` | Show your role |
 | `/bcs role <name>` | Pick a role: tank, feral, melee, ranged, caster or healer |
 | `/bcs role auto` | Find the role by your talents again |
+| `/bcs score` | Your gear score |
 | `/bcs all` | Panel with all stats on or off |
 | `/bcs report` | A text to copy when a stat is wrong |
 | `/bcs rules <name>` | Boss formulas: turtle, classic or auto |
@@ -80,6 +89,7 @@ Nothing is required.
 - Item texts can load late. The addon reads them again for a few seconds, so a number can still change right after you open the window.
 - The addon reads English texts. They are all in `Patterns.lua`. One line adds a new one.
 - Spell power shows what counts for all schools. The extra of your best school has its own line.
+- Gear score only looks at item level, quality and slot. It does not know if a stat is good for you.
 - Talents that lower your chance to be critically hit are not included.
 
 ## Tested on both clients
@@ -92,3 +102,4 @@ Monza tested on 1.12.1 and Valsha on 1.14.2. Not every class and item was tried,
 - [pepopo978](https://github.com/pepopo978/BetterCharacterStats) maintains the version this fork is based on, with MarcelineVQ, Mats391 and others.
 - Valsha tested on 1.14.2, found many missing stats and came up with ideas.
 - [ShikawaLePaladin](https://github.com/ShikawaLePaladin/BetterCharacterStats), [thetimel3ss](https://github.com/thetimel3ss/BetterCharacterStats) and Extended Character Stats were the source of some ideas.
+- The gear score formula comes from the [BetterCharacterPanel fork](https://github.com/mycoursehqazsedc00-boop/BetterCharacterPanel) by bisman, who took it from S_ItemTip. That one is based on ShaguScore by [Shagu](https://github.com/shagu/ShaguScore).

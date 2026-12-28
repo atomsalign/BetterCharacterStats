@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.18.0 (2026-12-28)
+
+- Gear score in the tooltip of Armor, and with `/bcs score`. On 1.12.1 this needs Nampower.
+
 ## 1.17.1 (2026-12-28)
 
 - "Miss %" with two weapons was the chance for normal attacks only, without saying so. It is now
