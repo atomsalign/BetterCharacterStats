@@ -66,13 +66,19 @@ function C.ItemSubType(slot)
 	return subType
 end
 
--- item level, quality and slot type. The game does not tell the item level,
--- Nampower does. Returns nothing without it
-C.ITEM_LEVELS = function() return GetItemLevel ~= nil end
+-- item level, quality and slot type. The game does not tell the item level, ClassicAPI
+-- and Nampower do. Returns nothing without one of them
+local function HasItemInfo() return C_Item ~= nil and C_Item.GetItemInfo ~= nil end
+C.ITEM_LEVELS = function() return HasItemInfo() or GetItemLevel ~= nil end
 function C.ItemLevel(link)
 	local _, _, id = string.find(link, "item:(%d+)")
 	id = tonumber(id)
-	if not id or not GetItemLevel then return end
+	if not id then return end
+	if HasItemInfo() then
+		local _, _, quality, level, _, _, _, _, equipSlot = C_Item.GetItemInfo(id)
+		return level, quality, equipSlot
+	end
+	if not GetItemLevel then return end
 	local found, level = pcall(GetItemLevel, id)
 	local _, _, quality, _, _, _, _, equipSlot = GetItemInfo(id)
 	return found and level or nil, quality, equipSlot
