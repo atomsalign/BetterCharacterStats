@@ -102,6 +102,7 @@ end
 -- remember where it is.
 local attackIndex, attackName
 function C.MeleeCrit(GetLines)
+	if GetCritChance then return GetCritChance() or 0 end   -- ClassicAPI knows it right away
 	local function Read(index)
 		for _, text in ipairs(GetLines("SetSpell", index, BOOKTYPE_SPELL)) do
 			local _, _, value = string.find(text, BCS.Patterns.MELEE_CRIT)
@@ -129,8 +130,11 @@ end
 -- 1.12.1 does not know which buff belongs to an item
 function C.ItemBuff() end
 
--- 1.12.1 can not tell, the addon calculates it
-function C.RangedCrit() end
+-- 1.12.1 can not tell, the addon calculates it. ClassicAPI reads it from the game
+function C.RangedCrit()
+	local crit = GetRangedCritChance and GetRangedCritChance()
+	if crit and crit > 0 then return crit end
+end
 
 -- the window -----------------------------------------------------------------------
 
