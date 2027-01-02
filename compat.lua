@@ -66,19 +66,13 @@ function C.ItemSubType(slot)
 	return subType
 end
 
--- item level, quality and slot type. The game does not tell the item level, ClassicAPI
--- and Nampower do. Returns nothing without one of them
-local function HasItemInfo() return C_Item ~= nil and C_Item.GetItemInfo ~= nil end
-C.ITEM_LEVELS = function() return HasItemInfo() or GetItemLevel ~= nil end
+-- item level, quality and slot type. The game does not tell the item level,
+-- Nampower does. Returns nothing without it
+C.ITEM_LEVELS = function() return GetItemLevel ~= nil end
 function C.ItemLevel(link)
 	local _, _, id = string.find(link, "item:(%d+)")
 	id = tonumber(id)
-	if not id then return end
-	if HasItemInfo() then
-		local _, _, quality, level, _, _, _, _, equipSlot = C_Item.GetItemInfo(id)
-		return level, quality, equipSlot
-	end
-	if not GetItemLevel then return end
+	if not id or not GetItemLevel then return end
 	local found, level = pcall(GetItemLevel, id)
 	local _, _, quality, _, _, _, _, equipSlot = GetItemInfo(id)
 	return found and level or nil, quality, equipSlot
@@ -102,7 +96,6 @@ end
 -- remember where it is.
 local attackIndex, attackName
 function C.MeleeCrit(GetLines)
-	if GetCritChance then return GetCritChance() or 0 end   -- ClassicAPI knows it right away
 	local function Read(index)
 		for _, text in ipairs(GetLines("SetSpell", index, BOOKTYPE_SPELL)) do
 			local _, _, value = string.find(text, BCS.Patterns.MELEE_CRIT)
@@ -127,18 +120,11 @@ function C.MeleeCrit(GetLines)
 	end
 end
 
--- The name of the buff an item gives when you use it. 1.12.1 does not know, ClassicAPI does
-function C.ItemBuff(link)
-	if not (C_Item and C_Item.GetItemSpell) then return end
-	local _, _, id = string.find(link, "item:(%d+)")
-	if id then return (C_Item.GetItemSpell(tonumber(id))) end
-end
+-- 1.12.1 does not know which buff belongs to an item
+function C.ItemBuff() end
 
--- 1.12.1 can not tell, the addon calculates it. ClassicAPI reads it from the game
-function C.RangedCrit()
-	local crit = GetRangedCritChance and GetRangedCritChance()
-	if crit and crit > 0 then return crit end
-end
+-- 1.12.1 can not tell, the addon calculates it
+function C.RangedCrit() end
 
 -- the window -----------------------------------------------------------------------
 

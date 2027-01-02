@@ -358,7 +358,7 @@ SlashCmdList["BCS"] = function(message)
 		elseif Client.ITEM_LEVELS() then
 			BCS:Print("no items found")
 		else
-			BCS:Print("the gear score needs ClassicAPI or Nampower on this client")
+			BCS:Print("the gear score needs Nampower on this client")
 		end
 	elseif command == "role" then
 		if BCS:IsRole(value) then
