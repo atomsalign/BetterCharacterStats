@@ -127,8 +127,12 @@ function C.MeleeCrit(GetLines)
 	end
 end
 
--- 1.12.1 does not know which buff belongs to an item
-function C.ItemBuff() end
+-- The name of the buff an item gives when you use it. 1.12.1 does not know, ClassicAPI does
+function C.ItemBuff(link)
+	if not (C_Item and C_Item.GetItemSpell) then return end
+	local _, _, id = string.find(link, "item:(%d+)")
+	if id then return (C_Item.GetItemSpell(tonumber(id))) end
+end
 
 -- 1.12.1 can not tell, the addon calculates it. ClassicAPI reads it from the game
 function C.RangedCrit()
