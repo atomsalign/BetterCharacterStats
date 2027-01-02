@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.21.0 (2027-01-02)
+
+With ClassicAPI on 1.12.1:
+
+- Gear score, also without Nampower.
+- Melee and ranged crit come from the game. The addon no longer searches your spellbook for the Attack spell.
+- Buffs of trinkets count when only the "Use:" text of the trinket says what they give, as on 1.14.2.
+
 ## 1.20.0 (2026-12-29)
 
 - The tooltips of the base stats show what they give you: attack power, crit, dodge, armor, health,

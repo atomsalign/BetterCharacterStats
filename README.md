@@ -48,7 +48,7 @@ The left side stays as it was. The right side shows what your role needs.
 
 - Some groups ask for it. Hover over Armor, or type `/bcs score`.
 - It is the same weighted score as in BetterCharacterPanel, so your numbers match. Rare and uncommon items count for less than epic ones.
-- On 1.12.1 it needs [Nampower](https://github.com/brues-code/nampower). Without it, the line is not there.
+- On 1.12.1 it needs [ClassicAPI](https://github.com/brues-code/ClassicAPI) or [Nampower](https://github.com/brues-code/nampower). Without one of them, the line is not there.
 
 ### Everything else
 
@@ -74,7 +74,11 @@ See the [changelog](CHANGELOG.md) for the full list.
 
 ## Works with
 
-Nothing is required. Only the gear score on 1.12.1 needs Nampower.
+Nothing is required. On 1.12.1, [ClassicAPI](https://github.com/brues-code/ClassicAPI) adds:
+
+- The gear score. Nampower adds it too.
+- Melee and ranged crit straight from the game.
+- Trinket buffs whose own text does not say what they give. The addon reads the "Use:" text of the trinket instead.
 
 - **WeakAuras on 1.14.2:** [this text](docs/haste-weakaura.txt) shows your haste and spell power on your screen. Copy it and import it in WeakAuras. It is set to Arcane. Change `"arcane"` in the first line of its code to your own school, or to `"all"`.
 - **pfUI:** the panel takes over its look.
